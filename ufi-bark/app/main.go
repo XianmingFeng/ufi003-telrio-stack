@@ -69,8 +69,14 @@ func main() {
 			}
 			continue
 		}
-		logf("started: sms_file=%s state_file=%s poll_ms=%d", cfg.SMSFile, cfg.StateFile, cfg.PollMS)
-		runner.Run(ctx)
+		var incoming chan []SmsRecord
+		if cfg.BridgeSocket != "" {
+			incoming = make(chan []SmsRecord, 16)
+			client := NewBridgeClient(cfg.BridgeSocket, logf)
+			go client.Run(ctx, incoming)
+		}
+		logf("started: sms_file=%s state_file=%s poll_ms=%d bridge=%s", cfg.SMSFile, cfg.StateFile, cfg.PollMS, cfg.BridgeSocket)
+		runner.Run(ctx, incoming)
 		return
 	}
 }

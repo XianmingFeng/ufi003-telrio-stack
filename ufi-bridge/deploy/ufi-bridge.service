@@ -1,0 +1,32 @@
+[Unit]
+Description=UFI003 Telrio Hub local event and command bridge
+After=local-fs.target telrio-hub.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/lib/ufi-bridge/ufi-bridge
+Restart=always
+RestartSec=5
+RuntimeDirectory=ufi-bridge
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/ufi-bridge
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+MemoryMax=32M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

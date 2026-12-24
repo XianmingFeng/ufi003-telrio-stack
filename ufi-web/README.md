@@ -26,7 +26,7 @@ sh build.sh
 - Tailscale Serve 信任：`/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名（不带结尾点），Serve 以 `127.0.0.1` 反代到 8180 时通过 Host 校验；
 - Tailscale 登录主机名：可选配置 `/etc/ufi-web/tailnet-hostname`，写入期望的 Tailnet 主机名；未配置时 `tailscale up` 不传 `--hostname`；
 - 可选环境变量：`TARGET_HOST` 指定安装脚本期望的主机名（示例默认 `example-node`）；`PANEL_USB_IP`、`PANEL_FAILSAFE_IP` 在首次签发证书时追加 USB 网卡/应急热点的 SAN 地址；
-- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/run/ufi-led/control.sock`、NetworkManager keyfile、systemd、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
+- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/run/ufi-bridge/hub.sock`（线路控制命令）、NetworkManager keyfile、systemd、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
 
 状态接口使用后台刷新的 stale-while-revalidate 缓存（服务 10 秒、Wi-Fi 20 秒、信号 60 秒）；缓存过期时 `/api/status` 立即返回旧值并带 `stale:true`，页面约 0.5 秒后补拉。静态资源在启动时预压缩 gzip 并计算 ETag；`index.html` 引用带内容版本号的 `/ui.js?v=…` 与 `/ui.css?v=…`，匹配版本号的请求返回 `immutable` 长缓存；其余 API 响应 `Cache-Control: no-store`。manifest 只引用 180 与 192 像素图标。
 

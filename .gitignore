@@ -13,6 +13,9 @@ ufi-web/WEB.SHA
 ufi-web/app/ufi-web
 ufi-bark/ufi-bark
 ufi-bark/BARK.SHA
+ufi-bridge/ufi-bridge
+ufi-bridge/BRIDGE.SHA
+ufi-bridge/target/
 ufi-led/target/
 tailscale-watchdog/*.out
 

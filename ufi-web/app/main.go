@@ -39,6 +39,7 @@ type M = map[string]any
 
 const (
 	cfg              = "/etc/ufi-web/"
+	bridgeSocket     = "/run/ufi-bridge/hub.sock"
 	legacyPBKDF2Iter = 600000
 	pbkdf2Iterations = 65536
 	sessionTTL       = 30 * 24 * time.Hour
@@ -568,25 +569,32 @@ func cell(cmd string) error {
 	if cmd != "on" && cmd != "off" && cmd != "volte" && cmd != "vowifi" {
 		return bad
 	}
-	path := "/run/ufi-web/c-" + random(5)
-	sock, e := net.DialUnix("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"}, &net.UnixAddr{Name: "/run/ufi-led/control.sock", Net: "unixgram"})
+	conn, e := net.DialTimeout("unix", bridgeSocket, 3*time.Second)
 	if e != nil {
 		return errors.New("Telrio 控制会话未连接")
 	}
-	defer os.Remove(path)
-	defer sock.Close()
-	sock.SetDeadline(time.Now().Add(22 * time.Second))
-	_, e = sock.Write([]byte(cmd))
-	if e != nil {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(22 * time.Second))
+	body, _ := json.Marshal(M{"v": 1, "op": "command", "id": 1, "name": "cell", "action": cmd})
+	if _, e = conn.Write(append(body, '\n')); e != nil {
 		return errors.New("未能发送操作")
 	}
-	buf := make([]byte, 64)
-	n, e := sock.Read(buf)
+	var res struct {
+		Ok    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	e = json.NewDecoder(conn).Decode(&res)
 	radio.clear()
 	if e != nil {
 		return errors.New("等待线路超时，请核对状态")
 	}
-	return check(string(buf[:n]) == "ok", "Telrio 暂不能执行该操作")
+	if res.Ok {
+		return nil
+	}
+	if res.Error == "no_hub_session" || res.Error == "hub_disconnected" {
+		return errors.New("Telrio 控制会话未连接")
+	}
+	return check(false, "Telrio 暂不能执行该操作")
 }
 
 var actMu sync.Mutex

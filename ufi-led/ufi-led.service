@@ -1,6 +1,6 @@
 [Unit]
 Description=UFI003 local network and Telrio status LEDs
-After=local-fs.target
+After=local-fs.target ufi-bridge.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -21,9 +21,7 @@ ProtectHome=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ReadWritePaths=/sys/devices/platform/leds/leds /run/ufi-led
-RestrictAddressFamilies=AF_INET AF_UNIX
-IPAddressDeny=any
-IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX
 RestrictSUIDSGID=yes
 LockPersonality=yes
 LimitCORE=0

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd /root/ufi-bridge-stage
+umask 077
+test "$(hostname)" = "${TARGET_HOST:-example-node}"
+test -r /etc/telrio/hub.env
+sha256sum -c BRIDGE.SHA
+./ufi-bridge --test
+install -d -m 755 /usr/local/lib/ufi-bridge
+install -m 755 ufi-bridge /usr/local/lib/ufi-bridge/ufi-bridge.new
+mv /usr/local/lib/ufi-bridge/ufi-bridge.new /usr/local/lib/ufi-bridge/ufi-bridge
+install -m 644 ufi-bridge.service /etc/systemd/system/ufi-bridge.service
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/ufi-bridge.service
+systemctl enable ufi-bridge.service
+systemctl restart ufi-bridge.service
+sleep 2
+systemctl is-active ufi-bridge.service
+test -S /run/ufi-bridge/hub.sock

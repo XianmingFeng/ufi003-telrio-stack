@@ -361,7 +361,57 @@ func (r *Runner) Step(ctx context.Context, now time.Time) (StepResult, error) {
 	return res, nil
 }
 
-func (r *Runner) Run(ctx context.Context) {
+// HandleBridge queues incoming SMS records delivered by ufi-bridge using the
+// same persisted seen set as the file scan. The first event on a fresh state
+// establishes the file baseline before accepting live records.
+func (r *Runner) HandleBridge(records []SmsRecord, now int64) (int, error) {
+	if !r.initialized {
+		if _, err := r.Poll(now); err != nil {
+			return 0, err
+		}
+	}
+	fresh := make([]SmsRecord, 0, len(records))
+	for _, rec := range records {
+		if !r.markSeen(recordKey(rec)) {
+			continue
+		}
+		if rec.Direction == "in" {
+			fresh = append(fresh, rec)
+		}
+	}
+	return r.enqueue(fresh, now), nil
+}
+
+// StepBridge handles one bridge event batch and then retries due pushes.
+func (r *Runner) StepBridge(ctx context.Context, records []SmsRecord, now time.Time) (StepResult, error) {
+	nowSec := now.Unix()
+	queued, err := r.HandleBridge(records, nowSec)
+	if err != nil {
+		return StepResult{}, err
+	}
+	res := StepResult{Queued: queued}
+	if err := r.Save(); err != nil {
+		return res, err
+	}
+	res.Sent, res.Failed = r.SendPending(ctx, nowSec)
+	res.PushFailed = res.Failed > 0
+	if err := r.Save(); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (r *Runner) logResult(res StepResult, err error) {
+	if err != nil {
+		logf("step: %v", err)
+		return
+	}
+	if res.Queued > 0 || res.Sent > 0 || res.Failed > 0 {
+		logf("sms queued=%d sent=%d failed=%d pending=%d", res.Queued, res.Sent, res.Failed, len(r.state.Pending))
+	}
+}
+
+func (r *Runner) Run(ctx context.Context, incoming <-chan []SmsRecord) {
 	interval := time.Duration(r.cfg.PollMS) * time.Millisecond
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -372,13 +422,14 @@ func (r *Runner) Run(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			res, err := r.Step(ctx, now)
-			if err != nil {
-				logf("step: %v", err)
+			r.logResult(res, err)
+		case records, ok := <-incoming:
+			if !ok {
+				incoming = nil
 				continue
 			}
-			if res.Queued > 0 || res.Sent > 0 || res.Failed > 0 {
-				logf("sms queued=%d sent=%d failed=%d pending=%d", res.Queued, res.Sent, res.Failed, len(r.state.Pending))
-			}
+			res, err := r.StepBridge(ctx, records, time.Now())
+			r.logResult(res, err)
 		}
 	}
 }

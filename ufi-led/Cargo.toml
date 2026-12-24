@@ -10,7 +10,6 @@ license = "Apache-2.0"
 # Trimmed to the dependencies used by telrio-proto and ufi-led.
 # telrio-proto / telrio-amr-wb are taken from Telrio v0.1.3 (Apache-2.0).
 [workspace.dependencies]
-telrio-proto = { path = "crates/telrio-proto" }
 amr-wb = { package = "telrio-amr-wb", path = "crates/telrio-amr-wb" }
 
 aes = "0.9"

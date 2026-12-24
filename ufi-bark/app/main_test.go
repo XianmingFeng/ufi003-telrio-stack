@@ -95,6 +95,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if cfg.PollMS != 1000 || cfg.TimeoutSec != 10 || cfg.RetryMaxSec != 60 || cfg.MaxPending != 100 || cfg.MaxSeen != 2000 {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
+	if cfg.BridgeSocket != defaultBridgeSocket {
+		t.Fatalf("bridge default not applied: %q", cfg.BridgeSocket)
+	}
 
 	// Empty key is allowed: the daemon idles until the user fills it in.
 	if err := os.WriteFile(path, []byte(`{"device_key":""}`), 0o600); err != nil {
@@ -106,6 +109,16 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 	if cfg.configured() {
 		t.Fatal("empty key should be unconfigured")
+	}
+	if err := os.WriteFile(path, []byte(`{"device_key":"k","bridge_socket":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BridgeSocket != "" {
+		t.Fatalf("bridge should be disabled by empty bridge_socket, got %q", cfg.BridgeSocket)
 	}
 
 	for _, bad := range []string{

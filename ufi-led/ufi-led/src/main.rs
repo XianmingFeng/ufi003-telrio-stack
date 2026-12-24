@@ -1,24 +1,18 @@
-// Local UFI003 status with a root-only channel for explicit radio/mode requests.
+// UFI003 status LEDs driven by ufi-bridge local events and Wi-Fi/Tailscale state.
 use serde::Deserialize;
 use std::{
     fs, io,
     path::Path,
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use telrio_proto::{
-    lanes::{LaneQueue, LinkReader},
-    link::{self, Link, Role},
-    ClientPlatform, ClientToHub, HubEndpoint, LinkTiming, RawWireFrame,
-};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpStream, UnixStream},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
     sync::mpsc,
     time::{sleep, timeout},
 };
-const HUB: &str = "127.0.0.1:9472";
-const TARGET: &str = "example-node";
+const DEFAULT_BRIDGE: &str = "/run/ufi-bridge/hub.sock";
+const DEFAULT_TARGET: &str = "example-node";
 const NAMES: [&str; 3] = ["blue:", "green:wan", "red:"];
 const ORIGINAL: [&str; 3] = ["phy0tx", "none", "mmc0"];
 const LED: &str = "/sys/class/leds";
@@ -35,6 +29,25 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+fn env_value(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_TARGET.to_string())
+}
+fn target_id() -> String {
+    env_value("UFI_NODE_ID").unwrap_or_else(hostname)
+}
+fn bridge_socket() -> String {
+    env_value("UFI_BRIDGE_SOCKET").unwrap_or_else(|| DEFAULT_BRIDGE.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +71,6 @@ enum Net {
 }
 #[derive(Deserialize)]
 struct Slot {
-    #[serde(default)]
-    iccid: String,
     state: String,
 }
 #[derive(Deserialize)]
@@ -141,8 +152,6 @@ struct Sms {
 }
 #[derive(Deserialize)]
 struct Update {
-    req_id: Option<u64>,
-    ok: Option<bool>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -153,6 +162,22 @@ struct Update {
     #[serde(default)]
     records: Vec<Sms>,
 }
+#[derive(Deserialize)]
+struct SnapshotState {
+    #[serde(default)]
+    devices: Vec<Device>,
+}
+#[derive(Deserialize)]
+struct LocalMessage {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    connected: bool,
+    #[serde(default)]
+    replaced: bool,
+    data: Option<Update>,
+    state: Option<SnapshotState>,
+}
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
     Status(Line),
@@ -161,20 +186,20 @@ enum Event {
     Network(Net),
     Ignore,
 }
-fn event(x: Update, t: u64) -> Event {
+fn event(x: Update, t: u64, target: &str) -> Event {
     match x.kind.as_str() {
         "auth_ok" => Event::Status(
             x.devices
                 .iter()
-                .find(|d| d.device_id == TARGET)
+                .find(|d| d.device_id == target)
                 .map_or(Line::Offline, Device::line),
         ),
         "device_updated" => x
             .device
-            .filter(|d| d.device_id == TARGET)
+            .filter(|d| d.device_id == target)
             .map_or(Event::Ignore, |d| Event::Status(d.line())),
         "incoming_call_ringing"
-            if x.device_id.as_deref() == Some(TARGET)
+            if x.device_id.as_deref() == Some(target)
                 && x.call
                     .is_some_and(|c| c.direction == "inbound" && c.phase == "ringing") =>
         {
@@ -182,7 +207,7 @@ fn event(x: Update, t: u64) -> Event {
         }
         "sms_appended"
             if x.records.iter().any(|s| {
-                s.device_id == TARGET && s.direction == "in" && t.abs_diff(s.timestamp_sec) < 300
+                s.device_id == target && s.direction == "in" && t.abs_diff(s.timestamp_sec) < 300
             }) =>
         {
             Event::Sms
@@ -192,28 +217,8 @@ fn event(x: Update, t: u64) -> Event {
     }
 }
 type Tx = mpsc::Sender<Event>;
-async fn connect(token: &str) -> Option<Link<TcpStream>> {
-    let ep = HubEndpoint::parse(HUB).ok()?;
-    let stream = TcpStream::connect(HUB).await.ok()?;
-    let mut client = link::open(stream, &ep, Role::Client, token.as_bytes())
-        .await
-        .ok()?;
-    let auth = ClientToHub::Auth {
-        client_id: "example-node-local-led-v1".into(),
-        client_name: "Example LED".into(),
-        platform: ClientPlatform::Cli,
-        manual: false,
-        foreground: false,
-    };
-    client
-        .send(RawWireFrame::encode_control(&auth).ok()?)
-        .await
-        .ok()?;
-    Some(client)
-}
 
 const LIVE: &str = "/run/ufi-led/live.json";
-const CONTROL: &str = "/run/ufi-led/control.sock";
 fn snapshot(d: &Device) {
     let l = d.lines.iter().find(|l| l.registered).or(d.lines.first());
     let detail = l
@@ -251,112 +256,104 @@ fn snapshot(d: &Device) {
         let _ = fs::rename(tmp, LIVE);
     }
 }
-async fn session(token: &str, tx: &Tx) -> bool {
-    let Ok(Some(Link {
-        rd,
-        wr,
-        sealer,
-        opener,
-    })) = timeout(sec(5), connect(token)).await
-    else {
+async fn bridge_session(socket: &str, target: &str, tx: &Tx) -> bool {
+    let Ok(stream) = UnixStream::connect(socket).await else {
         return false;
     };
-    let (q, inbox) = LaneQueue::new(LinkTiming {
-        ping_every: sec(5),
-        silence_limit: sec(16),
-        ..LinkTiming::default()
+    let (rd, mut wr) = stream.into_split();
+    let subscribe = serde_json::json!({
+        "v": 1,
+        "op": "subscribe",
+        "topics": ["state", "sms_notice", "call_notice"],
     });
-    let queue = Arc::new(q);
-    let writer = inbox.write_messages(&queue, wr, sealer);
-    let mut frames = LinkReader::new(rd, opener);
-    let read = async {
-        let mut authed = false;
-
-        let mut card = String::new();
-        let mut busy = false;
-        let _ = fs::remove_file(CONTROL);
-        let Ok(sock) = tokio::net::UnixDatagram::bind(CONTROL) else {
-            return false;
-        };
-        let mut buf = [0u8; 32];
-        let mut pending = None;
-        loop {
-            let data = tokio::select! {
-              r=frames.next(&queue)=>match r{Ok(Some(d))=>d,_=>break},
-              Ok((n,addr))=sock.recv_from(&mut buf), if authed=>{
-                  let Some(reply)=addr.as_pathname() else{continue};
-                  if busy{let _=sock.send_to(b"busy",reply).await;continue}
-                  let req_id=std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
-                  let cmd=match &buf[..n]{
-                     b"on"|b"off"=>ClientToHub::SetFlightMode{req_id,device_id:TARGET.into(),flight_mode:&buf[..n]==b"off"},
-                     b"volte"|b"vowifi" if !card.is_empty()=>ClientToHub::SetLineMode{req_id,device_id:TARGET.into(),iccid:card.clone(),mode:if &buf[..n]==b"volte"{telrio_proto::LineAccessMode::Volte}else{telrio_proto::LineAccessMode::Vowifi}},
-                     _=>{let _=sock.send_to(b"invalid",reply).await;continue}
-                  };
-                  if queue.send(&cmd){pending=Some((req_id,reply.to_owned()))}else{let _=sock.send_to(b"fail",reply).await;}
-                  continue;
-              }
-            };
-
-            let Ok(RawWireFrame::Control(buf)) = RawWireFrame::decode(&data) else {
-                continue;
-            };
-            let Ok(update) = serde_json::from_slice::<Update>(&buf) else {
-                return false;
-            };
-            if update.kind == "session_replaced" {
-                return true;
-            }
-            if !authed && update.kind != "auth_ok" {
-                return false;
-            }
-            authed = true;
-
-            if update.kind == "cmd_ack"
-                && pending
-                    .as_ref()
-                    .is_some_and(|(id, _)| Some(*id) == update.req_id)
-            {
-                let (_, to) = pending.take().unwrap();
-                let response: &[u8] = if update.ok == Some(true) {
-                    b"ok"
-                } else {
-                    b"fail"
-                };
-                let _ = sock.send_to(response, to).await;
-            }
-            if let Some(d) = update
-                .devices
-                .iter()
-                .chain(update.device.iter())
-                .find(|d| d.device_id == TARGET)
-            {
-                card = d.card_slot.iccid.clone();
-                busy = d.active_calls.iter().any(|c| c.phase != "ended");
-                snapshot(d);
-            }
-            let ev = event(update, now());
-            if ev != Event::Ignore && tx.send(ev).await.is_err() {
-                return true;
-            }
-        }
-        false
-    };
-    tokio::select! { _=writer=>false, _=queue.liveness().expired()=>false, result=read=>result }
-}
-async fn observe(tx: Tx) {
+    if wr.write_all(subscribe.to_string().as_bytes()).await.is_err()
+        || wr.write_all(b"\n").await.is_err()
+    {
+        return false;
+    }
+    let mut lines = BufReader::new(rd);
+    let mut line = String::new();
     loop {
-        let mut replaced = false;
-        if let Ok(conf) = fs::read_to_string("/etc/telrio/hub.env") {
-            if let Some(t) = conf
-                .lines()
-                .find_map(|l| l.strip_prefix("TELRIO_CLIENT_TOKEN="))
-                .filter(|s| !s.is_empty())
-            {
-                replaced = session(t, &tx).await;
-            }
+        line.clear();
+        match lines.read_line(&mut line).await {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {}
         }
+        if line.len() > (1 << 20) {
+            return false;
+        }
+        let Ok(message) = serde_json::from_str::<LocalMessage>(line.trim()) else {
+            continue;
+        };
+        let LocalMessage {
+            kind,
+            connected,
+            replaced,
+            data,
+            state,
+        } = message;
+        match kind.as_str() {
+            "snapshot" => {
+                if replaced {
+                    return true;
+                }
+                if !connected {
+                    let _ = fs::remove_file(LIVE);
+                    if tx.send(Event::Status(Line::Offline)).await.is_err() {
+                        return true;
+                    }
+                    continue;
+                }
+                let Some(state) = state else {
+                    continue;
+                };
+                let ev = match state.devices.iter().find(|d| d.device_id == target) {
+                    Some(device) => {
+                        snapshot(device);
+                        Event::Status(device.line())
+                    }
+                    None => Event::Status(Line::Offline),
+                };
+                if tx.send(ev).await.is_err() {
+                    return true;
+                }
+            }
+            "status" => {
+                if replaced {
+                    return true;
+                }
+                if !connected {
+                    let _ = fs::remove_file(LIVE);
+                    if tx.send(Event::Status(Line::Offline)).await.is_err() {
+                        return true;
+                    }
+                }
+            }
+            "event" => {
+                let Some(update) = data else {
+                    continue;
+                };
+                if let Some(device) = update
+                    .devices
+                    .iter()
+                    .chain(update.device.iter())
+                    .find(|d| d.device_id == target)
+                {
+                    snapshot(device);
+                }
+                let ev = event(update, now(), target);
+                if ev != Event::Ignore && tx.send(ev).await.is_err() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+async fn observe(tx: Tx, socket: String, target: String) {
+    loop {
+        let replaced = bridge_session(&socket, &target, &tx).await;
         let _ = fs::remove_file(LIVE);
-        let _ = fs::remove_file(CONTROL);
         if tx
             .send(if replaced {
                 Event::Replaced
@@ -545,7 +542,9 @@ async fn monitor() -> io::Result<()> {
     let mut control = signal(SignalKind::hangup())?;
     let mut test = signal(SignalKind::user_defined1())?;
     let (tx, mut rx) = mpsc::channel(16);
-    tokio::spawn(observe(tx.clone()));
+    let target = target_id();
+    let socket = bridge_socket();
+    tokio::spawn(observe(tx.clone(), socket, target));
     tokio::spawn(network(tx));
     let start = Instant::now();
     let mut line = Line::Offline;
@@ -660,14 +659,13 @@ fn checks() {
     assert_eq!(settle(Line::NoSim, Line::Searching), Line::Searching);
     assert_eq!(settle(Line::Ready, Line::Probing), Line::Probing);
     let mut d = Device {
-        device_id: TARGET.into(),
+        device_id: "example-node".into(),
         online: true,
         flight_mode: false,
         cellular_service: false,
         cellular_roaming: false,
         card_slot: Slot {
             state: "empty".into(),
-            iccid: String::new(),
         },
         lines: vec![],
         active_calls: vec![],
@@ -709,14 +707,39 @@ fn checks() {
     d.online = false;
     assert_eq!(d.line(), Line::Offline);
     use serde_json::json;
+    let target = "example-node";
     for (dir, t, exp) in [
         ("in", 980, Event::Sms),
         ("in", 20, Event::Ignore),
         ("out", 999, Event::Ignore),
     ] {
-        let upd = json!({"type":"sms_appended","records":[{"direction":dir,"timestamp_sec":t,"device_id":TARGET}]});
-        assert_eq!(event(serde_json::from_value(upd).unwrap(), 1000), exp);
+        let upd = json!({"type":"sms_appended","records":[{"direction":dir,"timestamp_sec":t,"device_id":target}]});
+        assert_eq!(
+            event(serde_json::from_value(upd).unwrap(), 1000, target),
+            exp
+        );
     }
+    let local: LocalMessage = serde_json::from_value(json!({
+        "v": 1,
+        "type": "snapshot",
+        "connected": true,
+        "replaced": false,
+        "state": {"devices": [{
+            "device_id": target,
+            "online": true,
+            "flight_mode": false,
+            "cellular_service": false,
+            "card_slot": {"state": "empty", "iccid": ""},
+            "lines": [],
+            "active_calls": []
+        }]}
+    }))
+    .unwrap();
+    assert!(local.connected);
+    assert_eq!(
+        local.state.unwrap().devices[0].line(),
+        Line::NoSim
+    );
     for (net, line) in DEMO {
         assert_eq!(lamps(net, line, true, 300, None), [Dark; 3]);
         for t in 0..2000 {

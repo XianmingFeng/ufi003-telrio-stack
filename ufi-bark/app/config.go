@@ -10,11 +10,12 @@ import (
 )
 
 const (
-	defaultServer    = "https://api.day.app"
-	defaultGroup     = "短信"
-	defaultTitle     = "新短信"
-	defaultSMSFile   = "/srv/node-data/telrio/node/sms.jsonl"
-	defaultStateFile = "/var/lib/ufi-bark/state.json"
+	defaultServer       = "https://api.day.app"
+	defaultGroup        = "短信"
+	defaultTitle        = "新短信"
+	defaultSMSFile      = "/srv/node-data/telrio/node/sms.jsonl"
+	defaultStateFile    = "/var/lib/ufi-bark/state.json"
+	defaultBridgeSocket = "/run/ufi-bridge/hub.sock"
 )
 
 type Config struct {
@@ -29,6 +30,7 @@ type Config struct {
 	IncludeLine   bool     `json:"include_line"`
 	SMSFile       string   `json:"sms_file"`
 	StateFile     string   `json:"state_file"`
+	BridgeSocket  string   `json:"bridge_socket"`
 	PollMS        int      `json:"poll_ms"`
 	TimeoutSec    int      `json:"timeout_sec"`
 	RetryMaxSec   int      `json:"retry_max_sec"`
@@ -44,6 +46,7 @@ func DefaultConfig() Config {
 		IncludeSender: true,
 		SMSFile:       defaultSMSFile,
 		StateFile:     defaultStateFile,
+		BridgeSocket:  defaultBridgeSocket,
 		PollMS:        1000,
 		TimeoutSec:    10,
 		RetryMaxSec:   60,
@@ -77,6 +80,7 @@ func (c *Config) normalize() {
 	c.Title = strings.TrimSpace(c.Title)
 	c.SMSFile = strings.TrimSpace(c.SMSFile)
 	c.StateFile = strings.TrimSpace(c.StateFile)
+	c.BridgeSocket = strings.TrimSpace(c.BridgeSocket)
 	keys := make([]string, 0, len(c.DeviceKeys)+1)
 	for _, k := range c.DeviceKeys {
 		if k = strings.TrimSpace(k); k != "" {

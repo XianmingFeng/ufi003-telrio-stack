@@ -1,6 +1,6 @@
 # ufi003-telrio-stack
 
-把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust 状态灯服务、Bark 短信推送、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
+把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust Hub 事件桥、Rust 状态灯服务、Bark 短信推送、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
 
 目标环境：Debian 13.1 ARM64（Linux `6.12.49-msm8916-g93a71ee9468d`）、Telrio v0.1.3、Tailscale 1.106.6，设备主机名示例为 `example-node`（按实际环境替换）。
 
@@ -8,10 +8,11 @@
 
 | 目录 | 语言 | 作用 |
 |---|---|---|
-| [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、服务控制、改密。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
-| [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；通过 Telrio Hub CLI 登录位读取事件，不占手机端会话，不读写短信正文 |
+| [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、服务控制、改密；线路控制命令经 `ufi-bridge` 发送。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
+| [`ufi-bridge/`](ufi-bridge/) | Rust | Telrio Hub 本地桥：唯一占用 CLI 登录位的进程，连接 Hub 并通过 Unix 套接字按主题分发快照、设备/通话/短信事件，同时代理 `on`/`off`/`volte`/`vowifi` 线路命令 |
+| [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；订阅 `ufi-bridge` 的脱敏事件，不直接连 Hub，不读写短信正文 |
 | [`tailscale-watchdog/`](tailscale-watchdog/) | shell + systemd | 每分钟检查 `tailscale status`，连续 3 次异常且距上次重启超过 10 分钟时重启 `tailscaled`；Wi-Fi 断开或需要人工登录的状态不触发重启 |
-| [`ufi-bark/`](ufi-bark/) | Go | 独立短信 Bark 推送：监听 Telrio Node 的 `sms.jsonl`，把新收到短信的正文通过 Bark `/push` 推到 Apple 设备，带持久化去重、待发队列与退避重试 |
+| [`ufi-bark/`](ufi-bark/) | Go | 独立短信 Bark 推送：订阅 `ufi-bridge` 的短信事件并即时推送，保留 `sms.jsonl` 定时扫描补漏；带持久化去重、待发队列与退避重试 |
 | [`patches/`](patches/) | diff | Telrio Node v0.1.3 `probe_radio()` 补丁：冷启动基带上报 `CFUN=4` / QMI DMS mode 1 时自动打开无线电并保留 VoLTE 偏好 |
 
 各组件目录下的 README 说明了构建、配置与部署方式。
@@ -43,11 +44,28 @@ sh build.sh          # 生成 ../ufi-web 和 ../WEB.SHA
 3. 首次启动会在 `/etc/ufi-web/admin` 生成初始管理密码（已存在则沿用），并生成 `panel.key` / `panel.crt`；
 4. 把 Tailnet FQDN 写入 `/etc/ufi-web/serve-name`，重启 `ufi-web`。
 
+### ufi-bridge
+
+- 唯一以 `ClientPlatform::Cli` 连接 Telrio Hub 的本机进程，默认 `client_id` 为 `<target>-local-led-v1`（`<target>` 默认取主机名，可用 `UFI_NODE_ID` 覆盖），沿用原 `ufi-led` 的 CLI 槽位身份。
+- 在 `/run/ufi-bridge/hub.sock`（0700 目录、0600 套接字）提供 NDJSON 协议：`subscribe` 订阅主题（`state`、`sms`、`sms_notice`、`calls`、`call_notice`）、`status` 查询当前快照、`command` 发送 `cell`（`on`/`off`/`volte`/`vowifi`）线路命令并回传 `CmdAck` 结果。
+- 维护 `auth_ok` / `device_updated` / `hub_updated` 状态快照，新订阅者先收到快照再收实时事件；Hub 断开时广播 `status.connected=false`，被手动接管 CLI 槽位时标记 `replaced=true` 并停止重连。
+- 事件只做实时的主题分发，不保存历史；短信持久记录仍以 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 为准。
+
+构建与测试：
+
+```sh
+cd ufi-bridge
+cargo test --locked --offline
+sh build.sh      # 生成 ./ufi-bridge 与 ./BRIDGE.SHA（aarch64-unknown-linux-musl）
+```
+
+设备端把 `ufi-bridge`、`BRIDGE.SHA`、`ufi-bridge.service`、`install` 放进 `/root/ufi-bridge-stage`，执行 `TARGET_HOST=<主机名> sh /root/ufi-bridge-stage/install`。从旧版直连 Hub 的 `ufi-led` 升级时先停止旧 `ufi-led`，再启动 `ufi-bridge` 并安装新版 `ufi-led`，避免两个相同 `client_id` 的客户端互相替换会话。详见 [`ufi-bridge/README.md`](ufi-bridge/README.md)。
+
 ### ufi-led
 
-- 裁剪后的 Cargo 工作区，只包含 `ufi-led` 与两个依赖 crate（`telrio-proto`、`telrio-amr-wb`，来自 Telrio v0.1.3，Apache-2.0）。
-- 状态机、灯效、夜间模式、短信三闪、来电交替、通话快闪、Hub CLI 重连与 `control.sock` 命令转发都在 `ufi-led/ufi-led/src/main.rs`。
-- 运行文件：`/run/ufi-led/status`、`/run/ufi-led/live.json`、`/run/ufi-led/control.sock`；夜间标志 `/etc/ufi-led/dark`。
+- 裁剪后的 Cargo 工作区，包含 `ufi-led` 与上游依赖 crate（`telrio-proto`、`telrio-amr-wb`，来自 Telrio v0.1.3，Apache-2.0）；`ufi-led` 自身只依赖 tokio/serde，`telrio-proto` 供 `ufi-bridge` 通过路径引用。
+- 状态机、灯效、夜间模式、短信三闪、来电交替、通话快闪与桥接器订阅/重连都在 `ufi-led/ufi-led/src/main.rs`；只订阅 `state`、`sms_notice`、`call_notice` 三个脱敏主题，不再直接连接 Hub，也不再提供 `control.sock`。
+- 运行文件：`/run/ufi-led/status`、`/run/ufi-led/live.json`；夜间标志 `/etc/ufi-led/dark`。
 
 构建：
 
@@ -63,9 +81,9 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 ### ufi-bark
 
 - 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。
-- 监听 Telrio Node 的历史文件 `/srv/node-data/telrio/node/sms.jsonl`，只处理 `direction == "in"` 的新记录，按 `remote_id` 去重；首次启动跳过已有历史。
+- 订阅 `ufi-bridge` 的 `sms` 主题即时接收 `sms_appended`，只处理 `direction == "in"`；同时按 `poll_ms` 扫描 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 作为桥接器断开、重启或事件遗漏时的补漏，两条路径共用持久化 `seen` 去重（按 `remote_id`），首次启动跳过已有历史。
 - 推送失败进入持久化待发队列（`/var/lib/ufi-bark/state.json`），按 2/4/8/16/32/60 秒退避重试；节点重写日志时自动重读并避免重复。
-- 配置 `/etc/ufi-bark/config.json`：`server`、`device_key` 或 `device_keys`、`group`、`level`、`sound`、`title` 等，模板见 [`ufi-bark/deploy/config.example.json`](ufi-bark/deploy/config.example.json)。
+- 配置 `/etc/ufi-bark/config.json`：`server`、`device_key` 或 `device_keys`、`group`、`level`、`sound`、`title`、`bridge_socket` 等，模板见 [`ufi-bark/deploy/config.example.json`](ufi-bark/deploy/config.example.json)。
 
 ```sh
 cd ufi-bark/app
@@ -108,13 +126,14 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 
 - 这些脚本面向 UFI003_MB_V02 硬件（示例主机名 `example-node`、`/dev/mmcblk0p23` 挂 `/srv/node-data`、LED 名 `blue:`/`green:wan`/`red:`、Telrio 节点名示例 `example-node`）。部署前按实际环境修改主机名/节点 ID 与校验条件。
 - 所有凭据（`/etc/telrio/*.env`、`/etc/ufi-web/admin`、`/var/lib/ufi-web/admin.hash`、`/var/lib/ufi-web/sessions.json`、`/etc/ufi-web/panel.key`）都在设备上生成，仓库不包含任何密码、令牌或 SIM 标识。
-- `install` 脚本按暂存目录 `/root/*-stage` 工作：先在 Mac 上用 `scp` / ADB 推送对应文件与 `SHA256SUMS`（或 `WEB.SHA`），再执行。它们会拒绝在错误主机或缺少前置服务时运行。
+- `install` 脚本按暂存目录 `/root/*-stage` 工作：先在 Mac 上用 `scp` / ADB 推送对应文件与 `SHA256SUMS`（或 `BRIDGE.SHA` / `WEB.SHA` / `BARK.SHA`），再执行。它们会拒绝在错误主机或缺少前置服务时运行。
 - `ufi-web` 的管理端口不直接暴露公网：`ufi-guard.panel` 只允许回环、私网 `wlan0`/`usb0` 和 `tailscale0` `100.64.0.0/10`；`Telrio` 的 9472 由 `telrio-local.nft` 限制在私网与 Tailnet。
+- `ufi-bridge` 的本地套接字只在 `/run/ufi-bridge/`（`0700` 目录、`0600` 套接字）对 root 开放，不监听网络；`ufi-led`、`ufi-bark`、`ufi-web` 均以本机 Unix 套接字连接它。
 - `ufi-web` 首次生成的自签证书 SAN 绑定当时的 `wlan0` IP；DHCP 地址变化后需重新签发（命令见 [`ufi-web/README.md`](ufi-web/README.md)）。
 
 ## 许可
 
-本项目以 [Apache License 2.0](LICENSE) 发布，版权归 ufi003-telrio-stack contributors（2026）。`ufi-led` 使用 Telrio v0.1.3 的 `telrio-proto` 与 `telrio-amr-wb`（Apache-2.0），相关版权与第三方声明见 [`NOTICE`](NOTICE)、[`ufi-led/LICENSE`](ufi-led/LICENSE)、[`ufi-led/crates/telrio-amr-wb/NOTICE`](ufi-led/crates/telrio-amr-wb/NOTICE)。选择 Apache-2.0 是因为它与上游 Telrio 的许可证一致，包含明确的专利授权，并与补丁分发方式兼容。
+本项目以 [Apache License 2.0](LICENSE) 发布，版权归 ufi003-telrio-stack contributors（2026）。`ufi-bridge` 与 `ufi-led` 所在的 Rust 工作区使用 Telrio v0.1.3 的 `telrio-proto` 与 `telrio-amr-wb`（Apache-2.0），相关版权与第三方声明见 [`NOTICE`](NOTICE)、[`ufi-led/LICENSE`](ufi-led/LICENSE)、[`ufi-led/crates/telrio-amr-wb/NOTICE`](ufi-led/crates/telrio-amr-wb/NOTICE)。选择 Apache-2.0 是因为它与上游 Telrio 的许可证一致，包含明确的专利授权，并与补丁分发方式兼容。
 
 ## 上游与致谢
 

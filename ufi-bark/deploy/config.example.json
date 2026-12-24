@@ -10,6 +10,7 @@
   "include_line": false,
   "sms_file": "/srv/node-data/telrio/node/sms.jsonl",
   "state_file": "/var/lib/ufi-bark/state.json",
+  "bridge_socket": "/run/ufi-bridge/hub.sock",
   "poll_ms": 1000,
   "timeout_sec": 10,
   "retry_max_sec": 60,
