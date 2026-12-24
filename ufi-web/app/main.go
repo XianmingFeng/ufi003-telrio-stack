@@ -45,7 +45,8 @@ const (
 	sessionTTL       = 30 * 24 * time.Hour
 )
 
-var units = []string{"telrio-hub", "telrio-node", "tailscaled", "ufi-led", "ufi-web"}
+var units = []string{"telrio-hub", "telrio-node", "tailscaled", "ufi-bridge", "ufi-led", "ufi-bark", "ufi-web"}
+var restartable = []string{"telrio-hub", "telrio-node", "tailscaled", "ufi-bridge", "ufi-led", "ufi-bark"}
 var bad = errors.New("参数无效")
 
 func check(v bool, msg string) error {
@@ -269,6 +270,51 @@ func tailnet() M {
 	out["net"] = d.MagicDNSSuffix
 	return out
 }
+
+type barkConfig struct {
+	DeviceKey  string   `json:"device_key"`
+	DeviceKeys []string `json:"device_keys"`
+	Server     string   `json:"server"`
+	Group      string   `json:"group"`
+}
+
+type barkState struct {
+	Pending []json.RawMessage `json:"pending"`
+}
+
+func barkStatus(configPath, statePath string) M {
+	out := M{"configured": false, "keys": 0, "pending": 0, "server": "https://api.day.app", "group": "短信"}
+	var cfg barkConfig
+	if raw := read(configPath); raw != "" && json.Unmarshal([]byte(raw), &cfg) == nil {
+		keys := 0
+		if strings.TrimSpace(cfg.DeviceKey) != "" {
+			keys++
+		}
+		for _, key := range cfg.DeviceKeys {
+			if strings.TrimSpace(key) != "" {
+				keys++
+			}
+		}
+		out["configured"] = keys > 0
+		out["keys"] = keys
+		if server := strings.TrimSpace(cfg.Server); server != "" {
+			out["server"] = server
+		}
+		if group := strings.TrimSpace(cfg.Group); group != "" {
+			out["group"] = group
+		}
+	}
+	var st barkState
+	if raw := read(statePath); raw != "" && json.Unmarshal([]byte(raw), &st) == nil {
+		out["pending"] = len(st.Pending)
+	}
+	return out
+}
+
+func barkInfo() M {
+	return barkStatus("/etc/ufi-bark/config.json", "/var/lib/ufi-bark/state.json")
+}
+
 func services() M {
 	out := M{}
 	args := []string{"show", "--no-pager", "-p", "Id,MainPID,ActiveState,UnitFileState,NRestarts,ActiveEnterTimestampMonotonic"}
@@ -297,7 +343,7 @@ func services() M {
 	}
 	rules, _ := run(2, "/usr/sbin/nft", "list", "table", "inet", "ufi_guard")
 	protected := strings.Contains(rules, "chain local_out") && strings.Contains(rules, "chain transit") && strings.Count(rules, "oifname \"wwan*\"") >= 2
-	return M{"svc": out, "ts": tailnet(), "guard": protected}
+	return M{"svc": out, "ts": tailnet(), "guard": protected, "bark": barkInfo()}
 }
 func state() M {
 	sys, sysFresh := system.get(10, services)
@@ -317,7 +363,7 @@ func state() M {
 	return M{"device": "example-node", "guard": sys["guard"], "version": osVersion, "kernel": kernel, "hub": hubVersion, "node": nodeVersion, "tsVersion": tsVersion,
 		"now": time.Now().Unix(), "up": num(up), "mem": memory, "temp": temperature, "graph": display,
 		"root": disk("/"), "data": disk("/srv/node-data"), "wear": read("/sys/block/mmcblk0/device/life_time"), "eol": read("/sys/block/mmcblk0/device/pre_eol_info"),
-		"wifi": nw, "ip": w, "tip": t, "usb": addr("usb0"), "ts": sys["ts"], "svc": sys["svc"], "sim": sim, "rf": rf,
+		"wifi": nw, "ip": w, "tip": t, "usb": addr("usb0"), "ts": sys["ts"], "svc": sys["svc"], "bark": sys["bark"], "sim": sim, "rf": rf,
 		"led": pairs("/run/ufi-led/status", "="), "timeSync": exists("/run/systemd/timesync/synchronized"), "stale": !(sysFresh && wifiFresh && rfFresh)}
 }
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
@@ -668,7 +714,7 @@ func apply(a Action) (M, error) {
 		err = check(e == nil, "灯控不可用，请确认已开启且未在通话")
 		tag += "." + a.Target
 	case "restart":
-		if !allowed(a.Target, units[:4]) {
+		if !allowed(a.Target, restartable) {
 			return nil, bad
 		}
 		_, e := run(12, "/usr/bin/systemctl", "--no-block", "restart", a.Target+".service")

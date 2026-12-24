@@ -20,7 +20,7 @@ const metric=(n,v,u,c,more,meta)=>'<div class="metric"><div class="row">'+n+'<sp
 const stages={queued:'排队',card_busy:'卡忙',sim:'读卡',switching:'切卡',attach:'正在驻网',bearer:'建立 IMS 通道',ike:'连接 ePDG',ike_auth:'ePDG 认证',register:'注册中',registered:'已注册',leaving:'注销中',retry:'重试中'};
 const tsstate={Running:'在线',Stopped:'已停止',NeedsLogin:'待登录',NeedsMachineAuth:'待批准',Starting:'连接中',Unavailable:'不可用',NoState:'未就绪'};
 const issue={dns:'DNS 解析失败',timeout:'连接超时',refused:'连接被拒绝',radio:'蜂窝已关闭',denied:'注册被拒绝',ike:'隧道连接失败',retry:'注册重试中'};
-const labels={'telrio-hub':'Telrio Hub','telrio-node':'Telrio Node',tailscaled:'Tailscale','ufi-led':'指示灯','ufi-web':'管理台'};
+const labels={'telrio-hub':'Telrio Hub','telrio-node':'Telrio Node',tailscaled:'Tailscale','ufi-bridge':'事件桥','ufi-led':'指示灯','ufi-bark':'短信推送','ufi-web':'管理台'};
 const powers={reboot:'重启设备',poweroff:'关闭设备'};
 const ops={add:'新增网络',edit:'保存配置',forget:'删除网络',connect:'切换网络',restart:'重启服务',cell:'蜂窝设置',led:'指示灯',tail:'登录 Tailscale',...powers};
 const radioOps={on:'开启蜂窝',off:'关闭蜂窝',volte:'优先 VoLTE',vowifi:'优先 VoWiFi'};
@@ -63,11 +63,11 @@ function tsBox(){
  return box('Tailscale',tsFlag(),list([['地址',mono(d.tip)],['网络',esc(t.net||'—')]],[['设备',esc(t.name||'—')],['版本',mono(d.tsVersion)]],[['DNS',mono(t.dns)]]),!t.online?(t.state==='NeedsLogin'||t.state==='Stopped'?bt('tail',t.state==='Stopped'?'连接':'授权登录','','primary'):''):'')
 }
 function svcTable(){
- let vers={'telrio-hub':d.hub,'telrio-node':d.node,'tailscaled':d.tsVersion,'ufi-led':'1.1','ufi-web':'1.0'};
+ let vers={'telrio-hub':d.hub,'telrio-node':d.node,'tailscaled':d.tsVersion,'ufi-bridge':'1.0','ufi-led':'1.1','ufi-bark':'1.0','ufi-web':'1.0'};
  const svcs=d.svc||{};
  const rows=Object.entries(labels).map(([key,l])=>{let a=svcs[key]||{},ok=a.state==='active';
  return '<tr><td>'+l+'</td><td>'+flag(ok?'运行中':a.state==='activating'?'启动中':a.state==='inactive'?'停止':'异常',ok?'ok':'warn')+'</td><td class="less mono">'+esc(vers[key])+'</td><td class="optional mono">'+(a.rss?(a.rss/1024).toFixed(1)+' MiB':'—')+'</td><td class="less mono">'+(ok?span(d.up-a.since):'—')+'</td><td class="less">'+(a.enabled==='enabled'?'启用':'关闭')+'</td><td><div class="actions">'+(key!=='ufi-web'?bt('restart','重启',key,'',!!(d.sim||{}).calls):'—')+'</div></td></tr>'}).join('');
- return box('系统服务','<span class="tag">'+Object.keys(labels).filter(x=>svcs[x]?.state==='active').length+' / 5</span>',table(['服务','状态',['版本','less'],['内存','optional'],['运行时长','less'],['自启','less'],'操作'],rows,'service-table'))
+ return box('系统服务','<span class="tag">'+Object.keys(labels).filter(x=>svcs[x]?.state==='active').length+' / '+Object.keys(labels).length+'</span>',table(['服务','状态',['版本','less'],['内存','optional'],['运行时长','less'],['自启','less'],'操作'],rows,'service-table'))
 }
 function ledBox(){
  const {network:n,line:l,night:nt}=d.led||{},off=nt==='true';
@@ -77,6 +77,17 @@ function ledBox(){
  lamp('blue','网络灯',({NoWifi:'慢闪 · Wi-Fi 未连',NoTailnet:'双闪 · Tailnet 离线',Boot:'快闪 · 正在启动',Online:'常亮 · 在线'})[n])+
  lamp(col,'通信灯',({NoSim:'红常亮 · 未读到卡',Searching:'红慢闪 · 搜网',Probing:'红慢闪 · 读卡',Attached:'绿慢闪 · 已驻网',Retry:'红快闪 · 重试',Offline:'红快闪 · 会话离线',Ready:'绿常亮 · 已注册',Active:'绿快闪 · 通话',Ringing:'红绿交替 · 来电'})[l]),
  bt('led',off?'恢复指示灯':'夜间熄灯',off?'on':'off'))
+}
+function barkBox(){
+ const b=d.bark||{},a=(d.svc||{})['ufi-bark']||{},ok=a.state==='active';
+ const state=ok?flag('运行中','ok'):flag(a.state==='activating'?'启动中':a.state==='inactive'?'已停止':'异常','warn');
+ const cfg=b.configured?flag('已配置','ok'):flag('未配置','warn');
+ const keys=b.keys?mono(String(b.keys)+' 个设备'):mono('—');
+ return box('短信 Bark 推送',state,list(
+  [['设备 Key',cfg],['通知设备',keys]],
+  [['待发队列',mono((b.pending||0)+' 条')],['Bark 服务器',mono(b.server||'api.day.app')]],
+  [['事件来源',mono('ufi-bridge · sms')],['通知分组',esc(b.group||'短信')]]
+ ),'<span class="muted">收到新短信后即时推送；桥接器不可用时以 sms.jsonl 扫描补漏，配置位于 /etc/ufi-bark/config.json。</span>')
 }
 function wifiPage(){
  const w=d.wifi||{},profiles=w.profiles||[];
@@ -95,7 +106,7 @@ function render(){
  if(!active||!d)return
  $('#clock').textContent=clock(d.now);$('#uptime').textContent='运行 '+span(d.up);
  document.querySelectorAll('[data-page]').forEach(el=>{el.classList.toggle('selected',el.dataset.page===tab);el.setAttribute('aria-current',el.dataset.page===tab?'page':'false')});
- const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+block(ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),services:()=>block(svcTable())+grid(telrio(),tsBox()),system:systemPage};
+ const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+grid(barkBox(),ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),services:()=>block(svcTable())+grid(telrio(),tsBox())+block(barkBox()),system:systemPage};
  const focused=document.activeElement.closest('#content button');
  const pos=focused?[...document.querySelectorAll('#content button')].indexOf(focused):-1;
  const html=parts[tab]();const root=$('#content');const tmp=document.createElement('div');tmp.innerHTML=html;

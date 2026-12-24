@@ -26,7 +26,7 @@ sh build.sh
 - Tailscale Serve 信任：`/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名（不带结尾点），Serve 以 `127.0.0.1` 反代到 8180 时通过 Host 校验；
 - Tailscale 登录主机名：可选配置 `/etc/ufi-web/tailnet-hostname`，写入期望的 Tailnet 主机名；未配置时 `tailscale up` 不传 `--hostname`；
 - 可选环境变量：`TARGET_HOST` 指定安装脚本期望的主机名（示例默认 `example-node`）；`PANEL_USB_IP`、`PANEL_FAILSAFE_IP` 在首次签发证书时追加 USB 网卡/应急热点的 SAN 地址；
-- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/run/ufi-bridge/hub.sock`（线路控制命令）、NetworkManager keyfile、systemd、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
+- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/run/ufi-bridge/hub.sock`（线路控制命令）、`/etc/ufi-bark/config.json` 与 `/var/lib/ufi-bark/state.json`（只读解析 Bark 配置状态与待发队列，不返回 Key）、NetworkManager keyfile、systemd（含 `ufi-bridge`、`ufi-bark` 服务状态与重启）、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
 
 状态接口使用后台刷新的 stale-while-revalidate 缓存（服务 10 秒、Wi-Fi 20 秒、信号 60 秒）；缓存过期时 `/api/status` 立即返回旧值并带 `stale:true`，页面约 0.5 秒后补拉。静态资源在启动时预压缩 gzip 并计算 ETag；`index.html` 引用带内容版本号的 `/ui.js?v=…` 与 `/ui.css?v=…`，匹配版本号的请求返回 `immutable` 长缓存；其余 API 响应 `Cache-Control: no-store`。manifest 只引用 180 与 192 像素图标。
 
@@ -35,6 +35,7 @@ sh build.sh
 - `ufi-web` 只接受来自回环、私网与 `100.64.0.0/10`（Tailnet）的连接；API 请求必须带 `X-UFI: 1` 头；写操作校验 `Origin`；
 - 响应头包含 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`；
 - 管理登录按 IP 计数，6 次失败后节流；PBKDF2 在全局锁外执行并由单令牌信号量串行化；
+- Bark 状态接口只返回是否已配置、设备数量、待发队列、服务器与分组，绝不返回 `device_key` / `device_keys`；
 - 局域网 8443 使用自签证书，证书指纹在部署输出中打印，核对后再登录；不要把 8180/8443 转发到公网。
 
 ## 部署文件

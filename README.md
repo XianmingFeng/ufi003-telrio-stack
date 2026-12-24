@@ -25,6 +25,7 @@
 - 监听 `127.0.0.1:8180`（HTTP）和 `0.0.0.0:8443`（TLS，自签 ECDSA P-256），由 `ufi-guard` 限制来源；Tailscale Serve 把 Tailnet 的 443 反代到 8180（需要 `/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名）。
 - 认证：`admin` 独立凭据，PBKDF2-SHA256 65,536 次迭代（兼容旧 600,000 次 48 字节格式并自动升级），30 天持久会话存 `/var/lib/ufi-web/sessions.json`，改密清空全部会话。
 - 状态读取用 stale-while-revalidate 缓存（服务 10 s、Wi-Fi 20 s、信号 60 s），冷请求立即返回旧值并带 `stale:true`；静态资源预压缩 gzip + ETag/304，版本化 URL 长缓存。
+- 系统服务表包含 `ufi-bridge`、`ufi-led`、`ufi-bark` 等组件，支持状态/内存/运行时长展示与重启；总览与服务页显示短信 Bark 推送卡片（Key 是否配置、通知设备数、待发队列、服务器/分组，不返回 Key 内容）。
 - 不提供拨号、短信、普通蜂窝上网功能；面板只暴露明确、有限的操作。
 
 构建与测试：
