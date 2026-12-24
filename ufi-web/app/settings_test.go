@@ -241,3 +241,35 @@ func TestParseTimezones(t *testing.T) {
 		t.Fatalf("timezones %v", got)
 	}
 }
+
+func TestCellPreferenceFile(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := cellPrefPath
+	cellPrefPath = filepath.Join(dir, "cell-pref")
+	t.Cleanup(func() { cellPrefPath = oldPath })
+	if readCellPref() != "" {
+		t.Fatal("missing pref should be empty")
+	}
+	if err := saveCellPref("volte"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCellPref(); got != "volte" {
+		t.Fatalf("pref %q", got)
+	}
+	if err := saveCellPref("vowifi"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCellPref(); got != "vowifi" {
+		t.Fatalf("pref %q", got)
+	}
+	if err := saveCellPref("off"); err == nil {
+		t.Fatal("invalid pref accepted")
+	}
+	info, err := os.Stat(cellPrefPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+}

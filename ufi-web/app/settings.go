@@ -21,6 +21,7 @@ var (
 	bridgeConfigPath    = "/etc/ufi-bridge/config.json"
 	serveNamePath       = cfg + "serve-name"
 	tailnetHostnamePath = cfg + "tailnet-hostname"
+	cellPrefPath        = cfg + "cell-pref"
 )
 
 const (
@@ -414,6 +415,21 @@ func updateWebConfig(in settingsInput) error {
 
 func saveWeb(in settingsInput) error {
 	return updateWebConfig(in)
+}
+
+func readCellPref() string {
+	pref := read(cellPrefPath)
+	if pref == "volte" || pref == "vowifi" {
+		return pref
+	}
+	return ""
+}
+
+func saveCellPref(pref string) error {
+	if pref != "volte" && pref != "vowifi" {
+		return errors.New("接入偏好无效")
+	}
+	return writeFileAtomic(cellPrefPath, textWithNewline(pref), 0o600)
 }
 
 func currentTimezone() string {

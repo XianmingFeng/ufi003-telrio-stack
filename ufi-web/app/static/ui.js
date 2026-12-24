@@ -43,11 +43,11 @@ function simBox(detail=false){
  [['SIM 卡',esc(label)],['蜂窝网络',flag(net,srv?'ok':'warn')]],
  [['接入运营商',srv?esc(carrier||'—'):'—'],['网络制式',mono(srv?rat:'—')]],
  [['信号 RSSI',r.rssi!=null&&srv?bars(Math.min(100,Math.max(1,(r.rssi+113)*100/62)))+mono((r.rssi===-51?'≥ ':'')+r.rssi+' dBm'):'—'],['IMS 注册',flag(stat,s.registered?'ok':'warn')]],
- [['线路模式',mono(({volte:'VoLTE',vowifi:'VoWiFi'})[s.access]||'—')],['蜂窝上网',d.guard?flag('已阻止','muted'):flag('待检查','warn')]]
+ [['当前接入',mono(({volte:'VoLTE',vowifi:'VoWiFi'})[s.access]||'—')],['蜂窝上网',d.guard?flag('已阻止','muted'):flag('待检查','warn')]]
  ];
  if(detail)rows.push([['归属 PLMN',mono(s.operator)],['电话',s.calls?'通话活动中':'空闲']],[['接入偏好',mono(({volte:'VoLTE',vowifi:'VoWiFi'})[s.mode])],['无线电',on?'开启':'关闭']]);
  if(s.issue&&!s.registered)rows.push([['线路状态',esc(issue[s.issue]||s.issue)]]);
- return box('蜂窝线路',detail?bt('cell',on?'关闭蜂窝':'开启蜂窝',on?'off':'on','',!s.online||s.calls):bt('page','管理','cell'),list(...rows),detail?bt('cell','优先 VoLTE','volte','',!has||!on||s.calls||s.mode==='volte')+bt('cell','优先 VoWiFi','vowifi','',!has||s.calls||s.mode==='vowifi'):'')
+ return box('蜂窝线路',detail?bt('cell',on?'关闭蜂窝':'开启蜂窝',on?'off':'on','',!s.online||s.calls):bt('page','管理','cell'),list(...rows),detail?bt('cell','优先 VoLTE','volte','',!has||s.calls||s.mode==='volte')+bt('cell','优先 VoWiFi','vowifi','',!has||s.calls||s.mode==='vowifi'):'')
 }
 function tsFlag(){let t=d.ts||{};return flag(t.online?'在线':t.state==='Running'?'离线':tsstate[t.state]||'未连接',t.online?'ok':'warn')}
 function networks(detail=false){

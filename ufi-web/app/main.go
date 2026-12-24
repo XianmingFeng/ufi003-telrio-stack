@@ -175,6 +175,11 @@ func live() M {
 	if json.Unmarshal([]byte(read("/run/ufi-led/live.json")), &data) != nil {
 		return M{"online": false}
 	}
+	if data["flight"] == true {
+		if pref := readCellPref(); pref != "" {
+			data["mode"] = pref
+		}
+	}
 	return data
 }
 
@@ -625,10 +630,7 @@ func changePassword(id, s string) error {
 	b = p.ReplaceAllStringFunc(b, func(_ string) string { return "psk=" + strings.ReplaceAll(s, `\`, `\\`) })
 	return saveKeyfile(path, b+"\n")
 }
-func cell(cmd string) error {
-	if cmd != "on" && cmd != "off" && cmd != "volte" && cmd != "vowifi" {
-		return bad
-	}
+func bridgeCell(cmd string) error {
 	conn, e := net.DialTimeout("unix", bridgeSocket, 3*time.Second)
 	if e != nil {
 		return errors.New("Telrio 控制会话未连接")
@@ -655,6 +657,48 @@ func cell(cmd string) error {
 		return errors.New("Telrio 控制会话未连接")
 	}
 	return check(false, "Telrio 暂不能执行该操作")
+}
+
+func cell(cmd string) error {
+	if cmd != "on" && cmd != "off" && cmd != "volte" && cmd != "vowifi" {
+		return bad
+	}
+	if cmd == "volte" || cmd == "vowifi" {
+		if live()["flight"] == true {
+			if saveCellPref(cmd) != nil {
+				return errors.New("保存接入偏好失败")
+			}
+			radio.clear()
+			return nil
+		}
+		if err := bridgeCell(cmd); err != nil {
+			return err
+		}
+		_ = saveCellPref(cmd)
+		return nil
+	}
+	if cmd == "off" {
+		pref := ""
+		if mode, ok := live()["mode"].(string); ok && (mode == "volte" || mode == "vowifi") {
+			pref = mode
+		}
+		if err := bridgeCell("off"); err != nil {
+			return err
+		}
+		if pref != "" {
+			_ = saveCellPref(pref)
+		}
+		return nil
+	}
+	if err := bridgeCell("on"); err != nil {
+		return err
+	}
+	if readCellPref() == "volte" {
+		if err := bridgeCell("volte"); err != nil {
+			return errors.New("蜂窝已开启，但恢复 VoLTE 偏好失败")
+		}
+	}
+	return nil
 }
 
 var actMu sync.Mutex
