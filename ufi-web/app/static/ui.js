@@ -24,7 +24,7 @@ const labels={'telrio-hub':'Telrio Hub','telrio-node':'Telrio Node',tailscaled:'
 const powers={reboot:'重启设备',poweroff:'关闭设备'};
 const ops={add:'新增网络',edit:'保存配置',forget:'删除网络',connect:'切换网络',restart:'重启服务',cell:'蜂窝设置',led:'指示灯',tail:'登录 Tailscale',...powers};
 const radioOps={on:'开启蜂窝',off:'关闭蜂窝',volte:'优先 VoLTE',vowifi:'优先 VoWiFi'};
-let d=null,tab='overview',selected=null,nearby=null,events=[],toastTimer,staleTimer,busy=false,loading=false,active=false,gen=0,settings=null;
+let d=null,tab='overview',selected=null,nearby=null,events=[],toastTimer,staleTimer,busy=false,loading=false,active=false,gen=0,settings=null,keyDraft=null;
 function metrics(){
  const v=d.graph||[],now=v.at(-1)||{},ram=d.mem||{},used=(ram.total||0)-(ram.avail||0),root=d.root||{},cpu=v.map(x=>x.CPU),c=now.CPU;
  return '<div class="metrics">'+
@@ -118,17 +118,59 @@ function settingsPage(){
  return grid(barkCard,bridgeCard)+grid(webCard,sysCard)+grid(ledCard,fixedCard);
 }
 async function loadSettings(){settings=await api('settings')}
+function barkMask(v){
+ const a=[...String(v||'')];
+ if(!a.length)return '';
+ if(a.length<=4)return '•'.repeat(a.length);
+ const keep=a.length<10?2:4;
+ if(a.length<=keep*2)return a.slice(0,keep).join('')+'•'.repeat(a.length-keep);
+ return a.slice(0,keep).join('')+'••••••••'+a.slice(-keep).join('');
+}
+function renderBarkKeyList(){
+ const box=$('#barkKeys');if(!box||!keyDraft)return;
+ const rows=[];
+ for(const k of keyDraft.existing){
+  if(keyDraft.removed.has(k.id))continue;
+  rows.push('<div class="key-row"><label><input type="checkbox" name="key_select" data-kind="existing" data-id="'+esc(k.id)+'"><span class="mono">'+esc(k.masked)+'</span></label></div>');
+ }
+ keyDraft.added.forEach((key,i)=>{
+  rows.push('<div class="key-row"><label><input type="checkbox" name="key_select" data-kind="new" data-idx="'+i+'"><span class="mono">'+esc(barkMask(key))+'</span></label></div>');
+ });
+ box.innerHTML=rows.length?rows.join(''):'<div class="key-row"><span class="muted">—</span></div>';
+}
+function barkKeyAction(op){
+ if(!keyDraft)return;
+ if(op==='bark-key-del'){
+  const rmNew=new Set();
+  for(const el of document.querySelectorAll('#barkKeys input[name="key_select"]:checked')){
+   if(el.dataset.kind==='existing')keyDraft.removed.add(el.dataset.id);
+   else if(el.dataset.kind==='new')rmNew.add(Number(el.dataset.idx));
+  }
+  if(rmNew.size)keyDraft.added=keyDraft.added.filter((_,i)=>!rmNew.has(i));
+ }else if(op==='bark-key-clear'){
+  for(const k of keyDraft.existing)keyDraft.removed.add(k.id);
+  keyDraft.added=[];
+ }else if(op==='bark-key-add'){
+  const ta=$('#barkAddKeys');if(!ta)return;
+  for(const key of ta.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)){
+   if(!keyDraft.added.includes(key))keyDraft.added.push(key);
+  }
+  ta.value='';
+ }
+ renderBarkKeyList();
+}
 async function openSettings(kind){
  try{if(!settings)await loadSettings()}catch(e){notify(e.message);return}
  const s=settings||{},b=s.bark||{},g=s.bridge||{},w=s.web||{},sys=s.system||{};
  if(kind==='bark'){
   const levels=[['','默认'],['active','active'],['timeSensitive','timeSensitive'],['passive','passive'],['critical','critical']].map(x=>'<option value="'+x[0]+'"'+((b.level||'')===x[0]?' selected':'')+'>'+x[1]+'</option>').join('');
   const items=Array.isArray(b.key_items)?b.key_items:[];
-  const keyRows=items.map(k=>'<label><input type="checkbox" name="remove_keys" value="'+esc(k.id)+'">删除 <span class="mono">'+esc(k.masked)+'</span></label>').join('');
-  const clearAll=items.length?'<label><input type="checkbox" name="clear_keys">清空全部 Key</label>':'';
+  keyDraft={existing:items.map(k=>({id:k.id,masked:k.masked})),added:[],removed:new Set()};
   const html='<label>Bark 服务器<input name="server" required value="'+esc(b.server||'')+'"></label>'+
-   keyRows+clearAll+
-   '<label>添加 Key<textarea name="add_keys" rows="2" placeholder="每行一个"></textarea></label>'+
+   '<div id="barkKeys" class="key-list"></div>'+
+   '<div class="key-actions"><button type="button" data-act="bark-key-del">删除所选</button><button type="button" data-act="bark-key-clear">清空全部</button></div>'+
+   '<label>添加 Key<textarea id="barkAddKeys" rows="2" placeholder="每行一个"></textarea></label>'+
+   '<div class="key-actions"><button type="button" data-act="bark-key-add">添加</button></div>'+
    '<label>分组<input name="group" value="'+esc(b.group||'')+'"></label>'+
    '<label>标题<input name="title" value="'+esc(b.title||'')+'"></label>'+
    '<label>级别<select name="level">'+levels+'</select></label>'+
@@ -143,7 +185,7 @@ async function openSettings(kind){
    '<label>重试上限 (s)<input name="retry_max_sec" type="number" min="1" value="'+esc(b.retry_max_sec??60)+'"></label>'+
    '<label>待发上限<input name="max_pending" type="number" min="1" value="'+esc(b.max_pending??100)+'"></label>'+
    '<label>去重上限<input name="max_seen" type="number" min="1" value="'+esc(b.max_seen??2000)+'"></label>';
-  selected={op:'settings-bark'};modal('编辑 Bark 推送',html,'保存');
+  selected={op:'settings-bark'};modal('编辑 Bark 推送',html,'保存');renderBarkKeyList();
  }else if(kind==='bridge'){
   const html='<label>客户端名称<input name="client_name" required maxlength="64" value="'+esc(g.client_name||'')+'"></label>'+
    '<label>重连间隔 (s)<input name="reconnect_secs" type="number" min="1" max="3600" value="'+esc(g.reconnect_secs??3)+'"></label>';
@@ -261,12 +303,12 @@ $('#editor').addEventListener('submit',async e=>{
  try{
  if(String(a.op).startsWith('settings-')){
   const f=e.target.elements;let payload={};
-  if(a.op==='settings-bark'){payload={section:'bark',server:f.server.value,add_keys:f.add_keys.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),remove_keys:[...e.target.querySelectorAll('input[name="remove_keys"]:checked')].map(x=>x.value),clear_keys:!!(e.target.querySelector('input[name="clear_keys"]')||{}).checked,group:f.group.value,sound:f.sound.value,level:f.level.value,title:f.title.value,include_sender:f.include_sender.checked,include_line:f.include_line.checked,bridge_socket:f.bridge_socket.value,sms_file:f.sms_file.value,state_file:f.state_file.value,poll_ms:Number(f.poll_ms.value),timeout_sec:Number(f.timeout_sec.value),retry_max_sec:Number(f.retry_max_sec.value),max_pending:Number(f.max_pending.value),max_seen:Number(f.max_seen.value)}}
+  if(a.op==='settings-bark'){payload={section:'bark',server:f.server.value,add_keys:keyDraft?keyDraft.added:[],remove_keys:keyDraft?[...keyDraft.removed]:[],clear_keys:false,group:f.group.value,sound:f.sound.value,level:f.level.value,title:f.title.value,include_sender:f.include_sender.checked,include_line:f.include_line.checked,bridge_socket:f.bridge_socket.value,sms_file:f.sms_file.value,state_file:f.state_file.value,poll_ms:Number(f.poll_ms.value),timeout_sec:Number(f.timeout_sec.value),retry_max_sec:Number(f.retry_max_sec.value),max_pending:Number(f.max_pending.value),max_seen:Number(f.max_seen.value)}}
   else if(a.op==='settings-bridge'){payload={section:'bridge',client_name:f.client_name.value,reconnect_secs:Number(f.reconnect_secs.value)}}
   else if(a.op==='settings-web'){payload={section:'web',serve_name:f.serve_name.value,tailnet_hostname:f.tailnet_hostname.value}}
   else if(a.op==='settings-system'){payload={section:'system',timezone:f.timezone.value,ntp:f.ntp.checked}}
   await api('settings',payload);
-  $('#modal').close();$('#fields').replaceChildren();notify('设置已保存');
+  $('#modal').close();$('#fields').replaceChildren();keyDraft=null;notify('设置已保存');
   try{await loadSettings()}catch(_){}
   render();setTimeout(()=>refresh(true),800);return;
  }
@@ -297,6 +339,7 @@ document.addEventListener('click',async e=>{
  if(op==='reload'){await refresh(true);return}
  if(op==='page')return await go(id)
  if(['settings-bark','settings-bridge','settings-web','settings-system'].includes(op))return await openSettings(op.slice('settings-'.length))
+ if(op==='bark-key-del'||op==='bark-key-clear'||op==='bark-key-add'){barkKeyAction(op);return}
  if(op==='events')return await historyList()
  if(['add','edit','nearby'].includes(op))return profileForm(op,id)
  if(op==='led'||op==='scan'){
