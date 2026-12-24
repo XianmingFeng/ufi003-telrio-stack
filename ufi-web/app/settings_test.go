@@ -37,7 +37,7 @@ func TestBarkSettingsUpdateAndSecrets(t *testing.T) {
 		MaxSeen:       2000,
 	}
 	in := base
-	in.DeviceKey = "secret-key"
+	in.AddKeys = []string{"secret-key-1234"}
 	if err := updateBarkConfig(in); err != nil {
 		t.Fatal(err)
 	}
@@ -53,55 +53,79 @@ func TestBarkSettingsUpdateAndSecrets(t *testing.T) {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.DeviceKey != "secret-key" || saved.Group != "短信" || saved.PollMS != 1000 || !saved.IncludeSender || saved.IncludeLine {
+	if saved.DeviceKey != "" || len(saved.DeviceKeys) != 1 || saved.DeviceKeys[0] != "secret-key-1234" || saved.Group != "短信" || saved.PollMS != 1000 || !saved.IncludeSender || saved.IncludeLine {
 		t.Fatalf("saved config %+v", saved)
 	}
 	view = barkSettingsView()
 	if view["configured"] != true || view["keys"] != 1 {
 		t.Fatalf("configured view %+v", view)
 	}
-	for _, secretKey := range []string{"device_key", "device_keys"} {
+	for _, secretKey := range []string{"device_key", "device_keys", "add_keys", "remove_keys"} {
 		if _, leaked := view[secretKey]; leaked {
 			t.Fatalf("view leaked %s", secretKey)
 		}
 	}
+	items, ok := view["key_items"].([]M)
+	if !ok || len(items) != 1 {
+		t.Fatalf("key items %+v", view["key_items"])
+	}
+	if items[0]["masked"] != "secr••••••••1234" {
+		t.Fatalf("masked key %q", items[0]["masked"])
+	}
+	rendered, _ := json.Marshal(view)
+	if strings.Contains(string(rendered), "secret-key-1234") {
+		t.Fatalf("view leaked full key: %s", rendered)
+	}
 
-	// Blank key inputs preserve the stored key.
+	// Saving without add/remove preserves the stored keys.
 	in = base
 	if err := updateBarkConfig(in); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = os.ReadFile(barkConfigPath)
-	_ = json.Unmarshal(raw, &saved)
-	if saved.DeviceKey != "secret-key" {
-		t.Fatalf("blank key should preserve secret: %+v", saved)
+	if keys := effectiveBarkKeys(barkConfig{}); len(keys) != 0 {
+		t.Fatal("empty config should have no keys")
+	}
+	view = barkSettingsView()
+	if view["keys"] != 1 {
+		t.Fatalf("blank form should preserve keys: %+v", view)
 	}
 
-	// Multi-key input replaces the single key.
+	// Add two keys, then remove one by id.
 	in = base
-	in.DeviceKeys = []string{" key-1 ", "key-2", ""}
+	in.AddKeys = []string{" key-1 ", "key-2", "key-1", "secret-key-1234"}
 	if err := updateBarkConfig(in); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = os.ReadFile(barkConfigPath)
-	_ = json.Unmarshal(raw, &saved)
-	if saved.DeviceKey != "" || len(saved.DeviceKeys) != 2 || saved.DeviceKeys[0] != "key-1" {
-		t.Fatalf("multi-key save %+v", saved)
+	if keys := effectiveBarkKeys(mustLoadBark(t)); len(keys) != 3 {
+		t.Fatalf("add keys got %v", keys)
 	}
-	if v := barkSettingsView(); v["keys"] != 2 {
-		t.Fatalf("multi-key view %+v", v)
+	items = barkSettingsView()["key_items"].([]M)
+	removeID := ""
+	for _, item := range items {
+		if item["masked"] == "ke••••••••-2" {
+			removeID = item["id"].(string)
+		}
 	}
-
-	// Clear checkbox removes all keys.
+	if removeID == "" {
+		t.Fatalf("masked key-2 not found: %+v", items)
+	}
+	in = base
+	in.RemoveKeys = []string{removeID}
+	if err := updateBarkConfig(in); err != nil {
+		t.Fatal(err)
+	}
+	keys := effectiveBarkKeys(mustLoadBark(t))
+	if len(keys) != 2 || keys[0] == "key-2" || keys[1] == "key-2" {
+		t.Fatalf("selective remove got %v", keys)
+	}
+	// Clear all removes every key.
 	in = base
 	in.ClearKeys = true
 	if err := updateBarkConfig(in); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = os.ReadFile(barkConfigPath)
-	_ = json.Unmarshal(raw, &saved)
-	if saved.DeviceKey != "" || len(saved.DeviceKeys) != 0 {
-		t.Fatalf("clear keys %+v", saved)
+	if keys := effectiveBarkKeys(mustLoadBark(t)); len(keys) != 0 {
+		t.Fatalf("clear keys got %v", keys)
 	}
 
 	for _, bad := range []settingsInput{
@@ -114,6 +138,15 @@ func TestBarkSettingsUpdateAndSecrets(t *testing.T) {
 			t.Fatalf("expected validation error for %+v", bad)
 		}
 	}
+}
+
+func mustLoadBark(t *testing.T) barkConfig {
+	t.Helper()
+	cfg, err := loadBarkConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func TestBridgeSettingsUpdatePreservesOtherFields(t *testing.T) {

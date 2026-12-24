@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,8 +40,8 @@ type settingsInput struct {
 	Section string `json:"section"`
 
 	Server        string   `json:"server"`
-	DeviceKey     string   `json:"device_key"`
-	DeviceKeys    []string `json:"device_keys"`
+	AddKeys       []string `json:"add_keys"`
+	RemoveKeys    []string `json:"remove_keys"`
 	ClearKeys     bool     `json:"clear_keys"`
 	Group         string   `json:"group"`
 	Sound         string   `json:"sound"`
@@ -121,17 +123,53 @@ func loadBarkConfig() (barkConfig, error) {
 	return out, nil
 }
 
-func barkKeyCount(c barkConfig) int {
-	keys := 0
+func effectiveBarkKeys(c barkConfig) []string {
+	var keys []string
 	for _, key := range c.DeviceKeys {
-		if strings.TrimSpace(key) != "" {
-			keys++
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, key)
 		}
 	}
-	if keys == 0 && strings.TrimSpace(c.DeviceKey) != "" {
-		keys = 1
+	if len(keys) == 0 {
+		if key := strings.TrimSpace(c.DeviceKey); key != "" {
+			keys = append(keys, key)
+		}
 	}
 	return keys
+}
+
+func barkKeyCount(c barkConfig) int { return len(effectiveBarkKeys(c)) }
+
+func keyID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
+}
+
+func maskKey(key string) string {
+	runes := []rune(key)
+	if len(runes) == 0 {
+		return ""
+	}
+	if len(runes) <= 4 {
+		return strings.Repeat("•", len(runes))
+	}
+	keep := 4
+	if len(runes) < 10 {
+		keep = 2
+	}
+	if len(runes) <= keep*2 {
+		return string(runes[:keep]) + strings.Repeat("•", len(runes)-keep)
+	}
+	return string(runes[:keep]) + "••••••••" + string(runes[len(runes)-keep:])
+}
+
+func barkKeyItems(cfg barkConfig) []M {
+	keys := effectiveBarkKeys(cfg)
+	items := make([]M, 0, len(keys))
+	for _, key := range keys {
+		items = append(items, M{"id": keyID(key), "masked": maskKey(key)})
+	}
+	return items
 }
 
 func barkSettingsView() M {
@@ -155,6 +193,7 @@ func barkSettingsView() M {
 		"max_seen":       cfg.MaxSeen,
 		"keys":           keys,
 		"configured":     keys > 0,
+		"key_items":      barkKeyItems(cfg),
 	}
 	if err != nil {
 		out["load_error"] = "现有配置文件解析失败，保存后将重写为当前表单内容"
@@ -197,16 +236,37 @@ func updateBarkConfig(in settingsInput) error {
 	cfg.MaxPending = in.MaxPending
 	cfg.MaxSeen = in.MaxSeen
 
-	if in.ClearKeys {
-		cfg.DeviceKey = ""
-		cfg.DeviceKeys = nil
-	} else if keys := cleanKeys(in.DeviceKeys); len(keys) > 0 {
-		cfg.DeviceKeys = keys
-		cfg.DeviceKey = ""
-	} else if key := strings.TrimSpace(in.DeviceKey); key != "" {
-		cfg.DeviceKey = key
-		cfg.DeviceKeys = nil
+	var remain []string
+	if !in.ClearKeys {
+		remove := map[string]bool{}
+		for _, id := range in.RemoveKeys {
+			if id = strings.TrimSpace(id); id != "" {
+				remove[id] = true
+			}
+		}
+		for _, key := range effectiveBarkKeys(cfg) {
+			if !remove[keyID(key)] {
+				remain = append(remain, key)
+			}
+		}
 	}
+	for _, key := range cleanKeys(in.AddKeys) {
+		duplicate := false
+		for _, existing := range remain {
+			if existing == key {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			remain = append(remain, key)
+		}
+	}
+	if remain == nil {
+		remain = []string{}
+	}
+	cfg.DeviceKeys = remain
+	cfg.DeviceKey = ""
 	if err := validateBarkConfig(cfg); err != nil {
 		return err
 	}

@@ -77,9 +77,11 @@ function settingsPage(){
  if(!settings)return box('设置','','<div class="empty">正在读取配置…</div>');
  const s=settings,b=s.bark||{},g=s.bridge||{},w=s.web||{},sys=s.system||{},led=s.led||{},fixed=sys.fixed||{};
  const night=(d.led||{}).night==='true'||!!led.dark;
+ const keyItems=Array.isArray(b.key_items)?b.key_items:[];
+ const keyView=!b.configured?flag('未配置','warn'):keyItems.length===1?mono(keyItems[0].masked):flag((b.keys||keyItems.length)+' 个已配置','ok');
  const barkCard=box('Bark 推送',bt('settings-bark','编辑','','primary'),
   list(
-   [['状态',unitState('ufi-bark')],['设备 Key',b.configured?flag((b.keys||0)+' 个已配置','ok'):flag('未配置','warn')]],
+   [['状态',unitState('ufi-bark')],['设备 Key',keyView]],
    [['服务器',mono(b.server)],['分组',esc(b.group||'—')]],
    [['级别 / 标题',esc((b.level||'—')+' · '+(b.title||'—'))],['待发',mono(((d.bark||{}).pending||0)+' 条')]],
    [['桥接套接字',mono(b.bridge_socket)],['轮询',mono((b.poll_ms||1000)+' ms')]]
@@ -120,12 +122,13 @@ async function openSettings(kind){
  try{if(!settings)await loadSettings()}catch(e){notify(e.message);return}
  const s=settings||{},b=s.bark||{},g=s.bridge||{},w=s.web||{},sys=s.system||{};
  if(kind==='bark'){
-  const keyNote=b.configured?('已配置 '+(b.keys||0)+' 个'):'';
   const levels=[['','默认'],['active','active'],['timeSensitive','timeSensitive'],['passive','passive'],['critical','critical']].map(x=>'<option value="'+x[0]+'"'+((b.level||'')===x[0]?' selected':'')+'>'+x[1]+'</option>').join('');
+  const items=Array.isArray(b.key_items)?b.key_items:[];
+  const keyRows=items.map(k=>'<label><input type="checkbox" name="remove_keys" value="'+esc(k.id)+'">删除 <span class="mono">'+esc(k.masked)+'</span></label>').join('');
+  const clearAll=items.length?'<label><input type="checkbox" name="clear_keys">清空全部 Key</label>':'';
   const html='<label>Bark 服务器<input name="server" required value="'+esc(b.server||'')+'"></label>'+
-   '<label>设备 Key<input name="device_key" type="password" autocomplete="off" placeholder="'+esc(keyNote)+'"></label>'+
-   '<label>多设备 Key<textarea name="device_keys" rows="2" placeholder="每行一个"></textarea></label>'+
-   '<label><input type="checkbox" name="clear_keys">清空设备 Key</label>'+
+   keyRows+clearAll+
+   '<label>添加 Key<textarea name="add_keys" rows="2" placeholder="每行一个"></textarea></label>'+
    '<label>分组<input name="group" value="'+esc(b.group||'')+'"></label>'+
    '<label>标题<input name="title" value="'+esc(b.title||'')+'"></label>'+
    '<label>级别<select name="level">'+levels+'</select></label>'+
@@ -258,7 +261,7 @@ $('#editor').addEventListener('submit',async e=>{
  try{
  if(String(a.op).startsWith('settings-')){
   const f=e.target.elements;let payload={};
-  if(a.op==='settings-bark'){payload={section:'bark',server:f.server.value,device_key:f.device_key.value,device_keys:f.device_keys.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),clear_keys:f.clear_keys.checked,group:f.group.value,sound:f.sound.value,level:f.level.value,title:f.title.value,include_sender:f.include_sender.checked,include_line:f.include_line.checked,bridge_socket:f.bridge_socket.value,sms_file:f.sms_file.value,state_file:f.state_file.value,poll_ms:Number(f.poll_ms.value),timeout_sec:Number(f.timeout_sec.value),retry_max_sec:Number(f.retry_max_sec.value),max_pending:Number(f.max_pending.value),max_seen:Number(f.max_seen.value)}}
+  if(a.op==='settings-bark'){payload={section:'bark',server:f.server.value,add_keys:f.add_keys.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),remove_keys:[...e.target.querySelectorAll('input[name="remove_keys"]:checked')].map(x=>x.value),clear_keys:!!(e.target.querySelector('input[name="clear_keys"]')||{}).checked,group:f.group.value,sound:f.sound.value,level:f.level.value,title:f.title.value,include_sender:f.include_sender.checked,include_line:f.include_line.checked,bridge_socket:f.bridge_socket.value,sms_file:f.sms_file.value,state_file:f.state_file.value,poll_ms:Number(f.poll_ms.value),timeout_sec:Number(f.timeout_sec.value),retry_max_sec:Number(f.retry_max_sec.value),max_pending:Number(f.max_pending.value),max_seen:Number(f.max_seen.value)}}
   else if(a.op==='settings-bridge'){payload={section:'bridge',client_name:f.client_name.value,reconnect_secs:Number(f.reconnect_secs.value)}}
   else if(a.op==='settings-web'){payload={section:'web',serve_name:f.serve_name.value,tailnet_hostname:f.tailnet_hostname.value}}
   else if(a.op==='settings-system'){payload={section:'system',timezone:f.timezone.value,ntp:f.ntp.checked}}
