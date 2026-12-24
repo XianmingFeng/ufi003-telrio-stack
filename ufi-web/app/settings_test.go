@@ -201,3 +201,10 @@ func TestTimezoneAndHostnameValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTimezones(t *testing.T) {
+	got := parseTimezones("Etc/UTC\nAsia/Shanghai\n\nAsia/Shanghai\nbad zone\n../etc/passwd\nAsia/Hong_Kong\n")
+	if len(got) != 3 || got[0] != "Etc/UTC" || got[1] != "Asia/Shanghai" || got[2] != "Asia/Hong_Kong" {
+		t.Fatalf("timezones %v", got)
+	}
+}

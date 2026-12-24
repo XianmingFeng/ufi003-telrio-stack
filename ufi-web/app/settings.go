@@ -370,11 +370,46 @@ func currentNTP() bool {
 	return false
 }
 
+func parseTimezones(out string) []string {
+	var list []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		tz := strings.TrimSpace(line)
+		if tz == "" || !timezonePattern.MatchString(tz) || strings.Contains(tz, "..") || seen[tz] {
+			continue
+		}
+		seen[tz] = true
+		list = append(list, tz)
+	}
+	return list
+}
+
+func timezoneList() []string {
+	out, err := run(3, "/usr/bin/timedatectl", "list-timezones")
+	if err != nil {
+		return nil
+	}
+	return parseTimezones(out)
+}
+
 func systemSettingsView() M {
 	host, _ := os.Hostname()
+	tz := currentTimezone()
+	zones := timezoneList()
+	found := false
+	for _, zone := range zones {
+		if zone == tz {
+			found = true
+			break
+		}
+	}
+	if tz != "" && !found {
+		zones = append([]string{tz}, zones...)
+	}
 	return M{
 		"hostname":  host,
-		"timezone":  currentTimezone(),
+		"timezone":  tz,
+		"timezones": zones,
 		"ntp":       currentNTP(),
 		"time_sync": exists("/run/systemd/timesync/synchronized"),
 		"fixed": M{

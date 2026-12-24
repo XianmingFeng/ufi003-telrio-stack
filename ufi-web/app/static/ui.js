@@ -150,8 +150,11 @@ async function openSettings(kind){
    '<label>Tailscale 登录主机名<input name="tailnet_hostname" value="'+esc(w.tailnet_hostname||'')+'"></label>';
   selected={op:'settings-web'};modal('管理台 / Tailscale',html,'保存');
  }else if(kind==='system'){
-  const zones=['Etc/UTC','Asia/Shanghai','Asia/Hong_Kong','Asia/Tokyo','Asia/Singapore','Europe/London','Europe/Berlin','America/New_York','America/Los_Angeles'];
-  const html='<label>时区<input name="timezone" list="tzs" required value="'+esc(sys.timezone||'Etc/UTC')+'"></label><datalist id="tzs">'+zones.map(z=>'<option value="'+z+'"></option>').join('')+'</datalist>'+
+  const zones=Array.isArray(sys.timezones)?sys.timezones.slice():[];
+  if(sys.timezone&&!zones.includes(sys.timezone))zones.unshift(sys.timezone);
+  if(!zones.length)zones.push('Etc/UTC');
+  const options=zones.map(z=>'<option value="'+esc(z)+'"'+(z===sys.timezone?' selected':'')+'>'+esc(z)+'</option>').join('');
+  const html='<label>时区<select name="timezone" required>'+options+'</select></label>'+
    '<label><input type="checkbox" name="ntp" '+(sys.ntp?'checked':'')+'>NTP 自动对时</label>';
   selected={op:'settings-system'};modal('系统时间',html,'保存');
  }
