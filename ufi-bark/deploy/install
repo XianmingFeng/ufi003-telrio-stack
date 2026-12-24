@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd /root/ufi-bark-stage
+umask 077
+test "$(hostname)" = "${TARGET_HOST:-example-node}"
+sha256sum -c BARK.SHA
+install -d -m 755 /usr/local/lib/ufi-bark
+install -m 755 ufi-bark /usr/local/lib/ufi-bark/ufi-bark.new
+mv /usr/local/lib/ufi-bark/ufi-bark.new /usr/local/lib/ufi-bark/ufi-bark
+install -d -m 700 /etc/ufi-bark
+if ! test -e /etc/ufi-bark/config.json; then
+  install -m 600 config.example.json /etc/ufi-bark/config.json
+  echo "Created /etc/ufi-bark/config.json from example; set device_key before pushes start."
+fi
+chmod 600 /etc/ufi-bark/config.json
+install -m 644 ufi-bark.service /etc/systemd/system/ufi-bark.service
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/ufi-bark.service
+systemctl enable --now ufi-bark.service
+sleep 1
+systemctl is-active ufi-bark.service

@@ -11,6 +11,8 @@ __pycache__/
 ufi-web/ufi-web
 ufi-web/WEB.SHA
 ufi-web/app/ufi-web
+ufi-bark/ufi-bark
+ufi-bark/BARK.SHA
 ufi-led/target/
 tailscale-watchdog/*.out
 

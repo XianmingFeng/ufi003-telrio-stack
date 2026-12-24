@@ -1,6 +1,6 @@
 # ufi003-telrio-stack
 
-把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust 状态灯服务、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
+把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust 状态灯服务、Bark 短信推送、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
 
 目标环境：Debian 13.1 ARM64（Linux `6.12.49-msm8916-g93a71ee9468d`）、Telrio v0.1.3、Tailscale 1.106.6，设备主机名示例为 `example-node`（按实际环境替换）。
 
@@ -11,6 +11,7 @@
 | [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、服务控制、改密。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
 | [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；通过 Telrio Hub CLI 登录位读取事件，不占手机端会话，不读写短信正文 |
 | [`tailscale-watchdog/`](tailscale-watchdog/) | shell + systemd | 每分钟检查 `tailscale status`，连续 3 次异常且距上次重启超过 10 分钟时重启 `tailscaled`；Wi-Fi 断开或需要人工登录的状态不触发重启 |
+| [`ufi-bark/`](ufi-bark/) | Go | 独立短信 Bark 推送：监听 Telrio Node 的 `sms.jsonl`，把新收到短信的正文通过 Bark `/push` 推到 Apple 设备，带持久化去重、待发队列与退避重试 |
 | [`patches/`](patches/) | diff | Telrio Node v0.1.3 `probe_radio()` 补丁：冷启动基带上报 `CFUN=4` / QMI DMS mode 1 时自动打开无线电并保留 VoLTE 偏好 |
 
 各组件目录下的 README 说明了构建、配置与部署方式。
@@ -58,6 +59,21 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 ```
 
 产物在 `target/aarch64-unknown-linux-musl/release/ufi-led`。设备端运行 `./ufi-led --test` 做内存自检，`--net-check` 只查网络；安装脚本见 [`ufi-led/install.sh`](ufi-led/install.sh)（expected `/root/ufi-led-stage` 内有二进制、`SHA256SUMS`、`ufi-led.service`、`ufi-ledctl`、`install.sh`）。灯效速查见 [`ufi-led/README.md`](ufi-led/README.md)。
+
+### ufi-bark
+
+- 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。
+- 监听 Telrio Node 的历史文件 `/srv/node-data/telrio/node/sms.jsonl`，只处理 `direction == "in"` 的新记录，按 `remote_id` 去重；首次启动跳过已有历史。
+- 推送失败进入持久化待发队列（`/var/lib/ufi-bark/state.json`），按 2/4/8/16/32/60 秒退避重试；节点重写日志时自动重读并避免重复。
+- 配置 `/etc/ufi-bark/config.json`：`server`、`device_key` 或 `device_keys`、`group`、`level`、`sound`、`title` 等，模板见 [`ufi-bark/deploy/config.example.json`](ufi-bark/deploy/config.example.json)。
+
+```sh
+cd ufi-bark/app
+go vet ./... && go test ./... && go test -race ./...
+sh build.sh      # 生成 ../ufi-bark 与 ../BARK.SHA
+```
+
+设备端把二进制、校验文件、`ufi-bark.service`、`config.example.json`、`install` 放到 `/root/ufi-bark-stage`，执行 `TARGET_HOST=<主机名> sh install`；之后在 `/etc/ufi-bark/config.json` 填 Bark Key，运行 `ufi-bark -config /etc/ufi-bark/config.json -test` 验证。详见 [`ufi-bark/README.md`](ufi-bark/README.md)。
 
 ### tailscale-watchdog
 

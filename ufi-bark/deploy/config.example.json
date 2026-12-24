@@ -1,0 +1,18 @@
+{
+  "server": "https://api.day.app",
+  "device_key": "",
+  "device_keys": [],
+  "group": "短信",
+  "sound": "",
+  "level": "timeSensitive",
+  "title": "新短信",
+  "include_sender": true,
+  "include_line": false,
+  "sms_file": "/srv/node-data/telrio/node/sms.jsonl",
+  "state_file": "/var/lib/ufi-bark/state.json",
+  "poll_ms": 1000,
+  "timeout_sec": 10,
+  "retry_max_sec": 60,
+  "max_pending": 100,
+  "max_seen": 2000
+}
