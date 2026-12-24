@@ -1,0 +1,35 @@
+[workspace]
+members = ["crates/telrio-amr-wb", "crates/telrio-proto", "ufi-led"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+
+# Trimmed to the dependencies used by telrio-proto and ufi-led.
+# telrio-proto / telrio-amr-wb are taken from Telrio v0.1.3 (Apache-2.0).
+[workspace.dependencies]
+telrio-proto = { path = "crates/telrio-proto" }
+amr-wb = { package = "telrio-amr-wb", path = "crates/telrio-amr-wb" }
+
+aes = "0.9"
+amr-nb = "0.2"
+audio-codec-algorithms = "0.8"
+base64ct = { version = "1.8", features = ["alloc"] }
+getrandom = "0.4"
+hmac = "0.13"
+libc = "0.2"
+p256 = "0.14"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time", "fs"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

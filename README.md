@@ -1,0 +1,110 @@
+# ufi003-telrio-stack
+
+把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust 状态灯服务、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
+
+目标环境：Debian 13.1 ARM64（Linux `6.12.49-msm8916-g93a71ee9468d`）、Telrio v0.1.3、Tailscale 1.106.6，设备主机名示例为 `example-node`（按实际环境替换）。
+
+## 组成
+
+| 目录 | 语言 | 作用 |
+|---|---|---|
+| [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、服务控制、改密。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
+| [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；通过 Telrio Hub CLI 登录位读取事件，不占手机端会话，不读写短信正文 |
+| [`tailscale-watchdog/`](tailscale-watchdog/) | shell + systemd | 每分钟检查 `tailscale status`，连续 3 次异常且距上次重启超过 10 分钟时重启 `tailscaled`；Wi-Fi 断开或需要人工登录的状态不触发重启 |
+| [`patches/`](patches/) | diff | Telrio Node v0.1.3 `probe_radio()` 补丁：冷启动基带上报 `CFUN=4` / QMI DMS mode 1 时自动打开无线电并保留 VoLTE 偏好 |
+
+各组件目录下的 README 说明了构建、配置与部署方式。
+
+## 各组件速览
+
+### ufi-web
+
+- 单二进制，无第三方 Go 依赖（`go 1.25`，用 Go 1.27.5 构建），静态资源 `//go:embed` 进可执行文件。
+- 监听 `127.0.0.1:8180`（HTTP）和 `0.0.0.0:8443`（TLS，自签 ECDSA P-256），由 `ufi-guard` 限制来源；Tailscale Serve 把 Tailnet 的 443 反代到 8180（需要 `/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名）。
+- 认证：`admin` 独立凭据，PBKDF2-SHA256 65,536 次迭代（兼容旧 600,000 次 48 字节格式并自动升级），30 天持久会话存 `/var/lib/ufi-web/sessions.json`，改密清空全部会话。
+- 状态读取用 stale-while-revalidate 缓存（服务 10 s、Wi-Fi 20 s、信号 60 s），冷请求立即返回旧值并带 `stale:true`；静态资源预压缩 gzip + ETag/304，版本化 URL 长缓存。
+- 不提供拨号、短信、普通蜂窝上网功能；面板只暴露明确、有限的操作。
+
+构建与测试：
+
+```sh
+cd ufi-web/app
+go vet ./...
+go test ./...
+go test -race ./...
+sh build.sh          # 生成 ../ufi-web 和 ../WEB.SHA
+```
+
+部署（详见 [`ufi-web/README.md`](ufi-web/README.md) 与 [`ufi-web/deploy/`](ufi-web/deploy/)）：
+
+1. 先把 `ufi-guard.nft` 装到 `/etc/ufi-web/ufi-guard.nft`，`ufi-guard.service` 装到 `/etc/systemd/system/` 并 `systemctl enable --now ufi-guard.service`；
+2. 把 `ufi-web`、`WEB.SHA`、`ufi-web.service`、`ufi-guard.nft`、`ufi-guard.service`、`install` 暂存到设备 `/root/ufi-web-stage`，执行 `sh install`；
+3. 首次启动会在 `/etc/ufi-web/admin` 生成初始管理密码（已存在则沿用），并生成 `panel.key` / `panel.crt`；
+4. 把 Tailnet FQDN 写入 `/etc/ufi-web/serve-name`，重启 `ufi-web`。
+
+### ufi-led
+
+- 裁剪后的 Cargo 工作区，只包含 `ufi-led` 与两个依赖 crate（`telrio-proto`、`telrio-amr-wb`，来自 Telrio v0.1.3，Apache-2.0）。
+- 状态机、灯效、夜间模式、短信三闪、来电交替、通话快闪、Hub CLI 重连与 `control.sock` 命令转发都在 `ufi-led/ufi-led/src/main.rs`。
+- 运行文件：`/run/ufi-led/status`、`/run/ufi-led/live.json`、`/run/ufi-led/control.sock`；夜间标志 `/etc/ufi-led/dark`。
+
+构建：
+
+```sh
+cd ufi-led
+rustup target add aarch64-unknown-linux-musl
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  cargo build --release --locked -p ufi-led --target aarch64-unknown-linux-musl
+```
+
+产物在 `target/aarch64-unknown-linux-musl/release/ufi-led`。设备端运行 `./ufi-led --test` 做内存自检，`--net-check` 只查网络；安装脚本见 [`ufi-led/install.sh`](ufi-led/install.sh)（expected `/root/ufi-led-stage` 内有二进制、`SHA256SUMS`、`ufi-led.service`、`ufi-ledctl`、`install.sh`）。灯效速查见 [`ufi-led/README.md`](ufi-led/README.md)。
+
+### tailscale-watchdog
+
+- `tailscale-watchdog.timer`：开机 90 秒后启动，每 60 秒一次，精度 5 秒。
+- 判定：`wlan0` 无 IPv4 默认路由 → 清零；`tailscale status --json --peers=false` 超时或失败 → 计一次失败；`Running` + `Self.Online=true` → 清零；`NeedsLogin`/`Stopped`/`Starting`/`NoState`/`NeedsMachineAuth` → 清零等待人工；其余连续 3 次失败且距上次重启 ≥ 600 秒时 `systemctl restart tailscaled.service`。
+- 状态目录 `/run/tailscale-watchdog/`；日志 `journalctl -u tailscale-watchdog`。
+
+测试与安装：
+
+```sh
+sh tailscale-watchdog/test.sh
+# 设备端：/root/ts-watchdog-stage 放脚本、unit、install.sh、SHA256SUMS 后
+sh /root/ts-watchdog-stage/install.sh
+```
+
+### patches/telrio-node-probe-radio.patch
+
+针对 Telrio v0.1.3 `crates/telrio-node/src/ims/sim.rs` 的 `probe_radio()`。当持久化 `flight_mode=false` 时，把冷启动基带上报的 `Radio::Off`（CFUN=0）和 `Radio::Flight`（CFUN=4 / QMI DMS mode 1）都恢复为 `Radio::On`；用户主动选择的飞行模式（`asked=true`）和运行时 `watch()` 两次确认逻辑不变。
+
+在 Telrio v0.1.3 源码树中应用：
+
+```sh
+patch -p1 < /path/to/ufi003-telrio-stack/patches/telrio-node-probe-radio.patch
+cargo test -p telrio-node --lib
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  cargo build --release --locked -p telrio-node --bin telrio-node --target aarch64-unknown-linux-musl
+```
+
+补丁与部署说明见 [`patches/README.md`](patches/README.md)。在 UFI003_CT 基带上，冷启动默认 `CFUN=4`；没有该补丁时 Telrio 会把无线电保持关闭，清空 `home_volte` 并回退到 VoWiFi，而部分漫游 SIM 的 ePDG 域名会解析到 `127.0.0.1`，造成 IMS 无限重试。
+
+## 部署注意
+
+- 这些脚本面向 UFI003_MB_V02 硬件（示例主机名 `example-node`、`/dev/mmcblk0p23` 挂 `/srv/node-data`、LED 名 `blue:`/`green:wan`/`red:`、Telrio 节点名示例 `example-node`）。部署前按实际环境修改主机名/节点 ID 与校验条件。
+- 所有凭据（`/etc/telrio/*.env`、`/etc/ufi-web/admin`、`/var/lib/ufi-web/admin.hash`、`/var/lib/ufi-web/sessions.json`、`/etc/ufi-web/panel.key`）都在设备上生成，仓库不包含任何密码、令牌或 SIM 标识。
+- `install` 脚本按暂存目录 `/root/*-stage` 工作：先在 Mac 上用 `scp` / ADB 推送对应文件与 `SHA256SUMS`（或 `WEB.SHA`），再执行。它们会拒绝在错误主机或缺少前置服务时运行。
+- `ufi-web` 的管理端口不直接暴露公网：`ufi-guard.panel` 只允许回环、私网 `wlan0`/`usb0` 和 `tailscale0` `100.64.0.0/10`；`Telrio` 的 9472 由 `telrio-local.nft` 限制在私网与 Tailnet。
+- `ufi-web` 首次生成的自签证书 SAN 绑定当时的 `wlan0` IP；DHCP 地址变化后需重新签发（命令见 [`ufi-web/README.md`](ufi-web/README.md)）。
+
+## 许可
+
+本项目以 [Apache License 2.0](LICENSE) 发布，版权归 ufi003-telrio-stack contributors（2026）。`ufi-led` 使用 Telrio v0.1.3 的 `telrio-proto` 与 `telrio-amr-wb`（Apache-2.0），相关版权与第三方声明见 [`NOTICE`](NOTICE)、[`ufi-led/LICENSE`](ufi-led/LICENSE)、[`ufi-led/crates/telrio-amr-wb/NOTICE`](ufi-led/crates/telrio-amr-wb/NOTICE)。选择 Apache-2.0 是因为它与上游 Telrio 的许可证一致，包含明确的专利授权，并与补丁分发方式兼容。
+
+## 上游与致谢
+
+- Telrio：<https://github.com/xinvexo/telrio>（v0.1.3）
+- KyonLi ufi003-debian：<https://github.com/KyonLi/ufi003-debian>（13.1-14）
+- OpenStick：<https://github.com/OpenStick/OpenStick>（v1）
+- bkerler/edl：<https://github.com/bkerler/edl>（3.62）
+- Tailscale：<https://tailscale.com/>
+- Android Platform-Tools：<https://developer.android.com/tools/releases/platform-tools>

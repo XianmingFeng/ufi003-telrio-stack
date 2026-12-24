@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+umask 077
+case "${1:-status}" in
+  off)
+    touch /etc/ufi-led/dark
+    systemctl kill -s HUP --kill-whom=main ufi-led.service
+    ;;
+  on)
+    rm -f /etc/ufi-led/dark
+    systemctl kill -s HUP --kill-whom=main ufi-led.service
+    ;;
+  demo)
+    if test -e /etc/ufi-led/dark; then echo "Night mode. Run ufi-ledctl on first."; exit 1; fi
+    if grep -Eq '^line=(Active|Ringing)$' /run/ufi-led/status; then echo "Call in progress"; exit 1; fi
+    systemctl kill -s USR1 --kill-whom=main ufi-led.service
+    echo "27 second LED-only demo. Live status resumes automatically."
+    ;;
+  status)
+    systemctl is-active ufi-led.service
+    cat /run/ufi-led/status
+    ;;
+  *) echo "Usage: ufi-ledctl status|on|off|demo"; exit 2;;
+esac

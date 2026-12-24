@@ -1,0 +1,67 @@
+--- a/crates/telrio-node/src/ims/sim.rs
++++ b/crates/telrio-node/src/ims/sim.rs
+@@ -844,25 +844,21 @@
+     fn probe_radio(&mut self) {
+         let asked = self.flight_asked;
+         self.status.flight_mode = asked;
+-        let radio = self.baseband().and_then(|bb| {
++        let _ = self.baseband().and_then(|bb| {
+             let radio = bb.radio()?;
+             if asked && radio == Radio::On {
+                 // The modem was restarted since the user chose flight mode.
+                 let _ = bb.set_radio(false);
+-            } else if !asked && radio == Radio::Off {
++            } else if !asked && matches!(radio, Radio::Off | Radio::Flight) {
+                 // Recover a modem left in minimum-functionality / shutting-down state (`CFUN=0` /
+-                // QMI DMS offline) by an interrupted card restart or cold power-up.
++                // QMI DMS offline), or in the low-power / flight state (`CFUN=4` / QMI DMS mode
++                // 1) that UFI003_CT reports after a cold power-up, unless flight mode was asked
++                // for through Telrio and is held in `asked`.
+                 let _ = bb.set_radio(true);
+                 return Ok(Radio::On);
+             }
+             Ok(radio)
+         });
+-        if !asked && matches!(radio, Ok(Radio::Flight)) {
+-            // Switched to flight mode (`CFUN=4`) by someone else before we started? Believed at the second look.
+-            self.radio_seen = Some(true);
+-            self.radio_at = Instant::now() + SOON;
+-            self.watch_at = self.radio_at;
+-        }
+     }
+ 
+     fn record_active_iccid(&mut self, c: &str) {
+@@ -1288,10 +1284,30 @@
+     }
+ 
+     #[test]
+-    fn a_radio_level_the_modem_passes_through_is_not_taken_for_flight_mode() {
+-        // Off at one look, on at the next: firmware re-reading a card. Nothing changes.
+-        let (mut w, sent) = worker(&[("AT+CFUN?", RADIO_OFF), ("AT+CFUN?", RADIO_ON)], false);
++    fn cold_power_up_flight_mode_is_turned_on_unless_asked() {
++        // UFI003_CT comes up in low power / flight mode (CFUN=4) after a cold power-up.
++        let script = [("AT+CFUN?", RADIO_OFF), ("AT+CFUN=", OK)];
++        let (mut w, sent) = worker(&script, false);
+         w.probe_radio();
++        assert!(!w.status.flight_mode && w.radio_seen.is_none());
++        assert_eq!(radio_commands(&sent), ["AT+CFUN=1"]);
++
++        // Minimum functionality (CFUN: 0) is recovered the same way.
++        let script = [("AT+CFUN?", "\r\n+CFUN: 0\r\n\r\nOK\r\n"), ("AT+CFUN=", OK)];
++        let (mut w, sent) = worker(&script, false);
++        w.probe_radio();
++        assert!(!w.status.flight_mode && w.radio_seen.is_none());
++        assert_eq!(radio_commands(&sent), ["AT+CFUN=1"]);
++    }
++
++    #[test]
++    fn a_radio_level_the_modem_passes_through_is_not_taken_for_flight_mode() {
++        // On at startup, then off at one look and on at the next: firmware re-reading a card. Nothing changes.
++        let script = [("AT+CFUN?", RADIO_ON), ("AT+CFUN?", RADIO_OFF), ("AT+CFUN?", RADIO_ON)];
++        let (mut w, sent) = worker(&script, false);
++        w.probe_radio();
++        assert_eq!((w.status.flight_mode, w.radio_seen), (false, None));
++        look(&mut w);
+         assert_eq!((w.status.flight_mode, w.radio_seen), (false, Some(true)));
+         look(&mut w);
+         assert_eq!((w.status.flight_mode, w.radio_seen), (false, None));

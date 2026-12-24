@@ -1,0 +1,22 @@
+table inet ufi_guard {
+ chain local_out {
+   type filter hook output priority -15; policy accept;
+   oifname "wwan*" counter drop
+   oifname "rmnet*" counter drop
+ }
+ chain transit {
+   type filter hook forward priority -15; policy accept;
+   oifname "wwan*" counter drop
+   oifname "rmnet*" counter drop
+   iifname "wwan*" counter drop
+   iifname "rmnet*" counter drop
+ }
+ chain panel {
+   type filter hook input priority -16; policy accept;
+   iifname "lo" return
+   tcp dport 8180 drop
+   iifname "tailscale0" ip saddr 100.64.0.0/10 return
+   iifname { "wlan0", "usb0" } ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+   tcp dport 8443 drop
+ }
+}

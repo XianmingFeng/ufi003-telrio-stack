@@ -1,0 +1,33 @@
+[Unit]
+Description=UFI003 local network and Telrio status LEDs
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/lib/ufi-led/ufi-led
+ExecStopPost=/usr/local/lib/ufi-led/ufi-led --restore
+Restart=always
+RestartSec=5
+TimeoutStopSec=5
+RuntimeDirectory=ufi-led
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/sys/devices/platform/leds/leds /run/ufi-led
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+[Unit]
+Description=UFI003 local management panel
+After=network.target ufi-guard.service
+Requires=ufi-guard.service
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/lib/ufi-web/ufi-web
+Environment=GOMEMLIMIT=28MiB GOMAXPROCS=2
+Restart=on-failure
+RestartSec=5
+StateDirectory=ufi-web
+StateDirectoryMode=0700
+RuntimeDirectory=ufi-web
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/ufi-web /etc/NetworkManager/system-connections /etc/ufi-led
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=28
+MemoryMax=64M
+[Install]
+WantedBy=multi-user.target

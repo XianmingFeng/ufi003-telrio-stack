@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+cd /root/ufi-web-stage
+umask 077
+test "$(hostname)" = "${TARGET_HOST:-example-node}"
+sha256sum -c WEB.SHA
+systemctl is-active ufi-guard
+install -d -m 755 /usr/local/lib/ufi-web
+install -m 755 ufi-web /usr/local/lib/ufi-web/ufi-web.new
+mv /usr/local/lib/ufi-web/ufi-web.new /usr/local/lib/ufi-web/ufi-web
+if ! test -e /var/lib/ufi-web/admin.hash && ! test -e /etc/ufi-web/admin; then openssl rand -hex 12 > /etc/ufi-web/admin; fi
+if ! test -e /etc/ufi-web/panel.key; then
+ ip=$(ip -o -4 addr show dev wlan0 | awk '{print $4}' | cut -d/ -f1 | head -1)
+ host=$(hostname)
+ san="IP:$ip,DNS:$host,DNS:$host.local"
+ if [ -n "${PANEL_USB_IP:-}" ]; then san="$san,IP:$PANEL_USB_IP"; fi
+ if [ -n "${PANEL_FAILSAFE_IP:-}" ]; then san="$san,IP:$PANEL_FAILSAFE_IP"; fi
+ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=$host" -addext "subjectAltName=$san" -keyout /etc/ufi-web/panel.key -out /etc/ufi-web/panel.crt
+fi
+chmod 600 /etc/ufi-web/panel.key
+if test -f /etc/ufi-web/admin; then chmod 600 /etc/ufi-web/admin; fi
+install -m 644 ufi-web.service /etc/systemd/system/ufi-web.service
+systemctl daemon-reload
+systemctl enable --now ufi-web.service
+sleep 2
+systemctl is-active ufi-web
+openssl x509 -in /etc/ufi-web/panel.crt -noout -fingerprint -sha256

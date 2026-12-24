@@ -1,0 +1,23 @@
+.DS_Store
+*.log
+*.tmp
+*.swp
+*.rej
+*~
+__pycache__/
+*.pyc
+
+# build outputs
+ufi-web/ufi-web
+ufi-web/WEB.SHA
+ufi-web/app/ufi-web
+ufi-led/target/
+tailscale-watchdog/*.out
+
+# local secrets / runtime state (never commit)
+*.env
+sessions.json
+admin.hash
+admin
+panel.key
+panel.crt

@@ -1,0 +1,14 @@
+[Unit]
+Description=Block general cellular IP traffic and limit web management access
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Before=network-pre.target telrio-node.service NetworkManager.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/ufi-web/ufi-guard.nft
+RemainAfterExit=yes
+ExecStop=/usr/sbin/nft delete table inet ufi_guard
+[Install]
+WantedBy=multi-user.target

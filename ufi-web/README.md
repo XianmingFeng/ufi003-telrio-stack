@@ -1,0 +1,79 @@
+# UFI003 管理台（ufi-web）
+
+单文件 Go 服务，在 Debian ARM64 上运行。无第三方 Go 依赖；构建环境 Go 1.27.5（`go.mod` 声明 `go 1.25`）。静态资源随可执行文件嵌入。
+
+应用说明与设计文档见上级仓库的 [README](../README.md)。
+
+## 构建与测试
+
+在 `app/` 目录执行：
+
+```sh
+go vet ./...
+go test ./...
+go test -race ./...
+sh build.sh
+```
+
+`build.sh` 会 `gofmt -w main.go`，然后用 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../ufi-web .` 生成二进制，并写入 `../WEB.SHA`。
+
+## 运行方式
+
+- HTTP：`127.0.0.1:8180`；
+- HTTPS：`0.0.0.0:8443`，证书 `/etc/ufi-web/panel.crt`、`/etc/ufi-web/panel.key`；
+- 凭证：首次启动读取 `/etc/ufi-web/admin` 并生成 PBKDF2-SHA256 哈希 `/var/lib/ufi-web/admin.hash`；支持 52 字节新格式（4 字节迭代数 + 16 字节盐 + 32 字节哈希）和 48 字节旧格式（600,000 次迭代，首次登录后自动升级）；
+- 会话：`/var/lib/ufi-web/sessions.json`（30 天，0600，原子写入）；改密或退出会清理会话；
+- Tailscale Serve 信任：`/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名（不带结尾点），Serve 以 `127.0.0.1` 反代到 8180 时通过 Host 校验；
+- Tailscale 登录主机名：可选配置 `/etc/ufi-web/tailnet-hostname`，写入期望的 Tailnet 主机名；未配置时 `tailscale up` 不传 `--hostname`；
+- 可选环境变量：`TARGET_HOST` 指定安装脚本期望的主机名（示例默认 `example-node`）；`PANEL_USB_IP`、`PANEL_FAILSAFE_IP` 在首次签发证书时追加 USB 网卡/应急热点的 SAN 地址；
+- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/run/ufi-led/control.sock`、NetworkManager keyfile、systemd、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
+
+状态接口使用后台刷新的 stale-while-revalidate 缓存（服务 10 秒、Wi-Fi 20 秒、信号 60 秒）；缓存过期时 `/api/status` 立即返回旧值并带 `stale:true`，页面约 0.5 秒后补拉。静态资源在启动时预压缩 gzip 并计算 ETag；`index.html` 引用带内容版本号的 `/ui.js?v=…` 与 `/ui.css?v=…`，匹配版本号的请求返回 `immutable` 长缓存；其余 API 响应 `Cache-Control: no-store`。manifest 只引用 180 与 192 像素图标。
+
+## 安全边界
+
+- `ufi-web` 只接受来自回环、私网与 `100.64.0.0/10`（Tailnet）的连接；API 请求必须带 `X-UFI: 1` 头；写操作校验 `Origin`；
+- 响应头包含 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`；
+- 管理登录按 IP 计数，6 次失败后节流；PBKDF2 在全局锁外执行并由单令牌信号量串行化；
+- 局域网 8443 使用自签证书，证书指纹在部署输出中打印，核对后再登录；不要把 8180/8443 转发到公网。
+
+## 部署文件
+
+`deploy/` 包含：
+
+- `ufi-guard.nft`：`ufi_guard` 表，阻断 `wwan*`/`rmnet*` 普通出站与转发，并限制 8180/8443 来源；
+- `ufi-guard.service`：开机早期加载 `ufi-guard.nft`；
+- `ufi-web.service`：带内存/任务数限制和最小文件系统写权限的 systemd unit；
+- `install`：设备端安装脚本（要求主机名匹配 `TARGET_HOST`，未设置时示例值为 `example-node`；`/root/ufi-web-stage` 内有 `ufi-web` 与 `WEB.SHA`、`ufi-guard` 已运行）。脚本在缺少凭据时生成随机初始密码到 `/etc/ufi-web/admin`，并按当前 `wlan0` 地址与本机 hostname 生成自签 ECDSA P-256 证书；可选 `PANEL_USB_IP`、`PANEL_FAILSAFE_IP` 追加额外 SAN。
+
+### 重新签发自签证书
+
+当 `wlan0` 的 DHCP 地址变化导致局域网 HTTPS SAN 不匹配时，在设备上执行：
+
+```sh
+host=$(hostname)
+ip=$(ip -o -4 addr show dev wlan0 | awk '{print $4}' | cut -d/ -f1 | head -1)
+san="IP:$ip,DNS:$host,DNS:$host.local"
+[ -n "${PANEL_USB_IP:-}" ] && san="$san,IP:$PANEL_USB_IP"
+[ -n "${PANEL_FAILSAFE_IP:-}" ] && san="$san,IP:$PANEL_FAILSAFE_IP"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+  -subj "/CN=$host" -addext "subjectAltName=$san" \
+  -keyout /etc/ufi-web/panel.key -out /etc/ufi-web/panel.crt
+chmod 600 /etc/ufi-web/panel.key
+systemctl restart ufi-web
+```
+
+### Tailscale Serve
+
+```sh
+printf '%s\n' <你的 MagicDNS 全名> > /etc/ufi-web/serve-name
+systemctl restart ufi-web
+tailscale serve --bg --https=443 http://127.0.0.1:8180
+tailscale serve status
+```
+
+本仓库不包含密码、令牌、设备私钥或 SIM 标识。
+
+## 开源协议
+
+Apache License 2.0（见上级目录 `LICENSE`）。
