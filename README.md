@@ -26,6 +26,7 @@
 - 认证：`admin` 独立凭据，PBKDF2-SHA256 65,536 次迭代（兼容旧 600,000 次 48 字节格式并自动升级），30 天持久会话存 `/var/lib/ufi-web/sessions.json`，改密清空全部会话。
 - 状态读取用 stale-while-revalidate 缓存（服务 10 s、Wi-Fi 20 s、信号 60 s），冷请求立即返回旧值并带 `stale:true`；静态资源预压缩 gzip + ETag/304，版本化 URL 长缓存。
 - 系统服务表包含 `ufi-bridge`、`ufi-led`、`ufi-bark` 等组件，支持状态/内存/运行时长展示与重启；总览与服务页显示短信 Bark 推送卡片（Key 是否配置、通知设备数、待发队列、服务器/分组，不返回 Key 内容）。
+- “设置”页集中管理各项配置：短信 Bark 推送（服务器、Key 只写不读、分组、级别、标题、铃声、轮询/重试/队列参数）、事件桥（客户端显示名、重连间隔，其余只读展示）、管理台 / Tailscale（Serve 域名、登录主机名）、系统时间（时区、NTP）；同时展示指示灯夜间模式与系统固定配置；保存后自动重启对应服务。
 - 不提供拨号、短信、普通蜂窝上网功能；面板只暴露明确、有限的操作。
 
 构建与测试：
@@ -51,6 +52,7 @@ sh build.sh          # 生成 ../ufi-web 和 ../WEB.SHA
 - 在 `/run/ufi-bridge/hub.sock`（0700 目录、0600 套接字）提供 NDJSON 协议：`subscribe` 订阅主题（`state`、`sms`、`sms_notice`、`calls`、`call_notice`）、`status` 查询当前快照、`command` 发送 `cell`（`on`/`off`/`volte`/`vowifi`）线路命令并回传 `CmdAck` 结果。
 - 维护 `auth_ok` / `device_updated` / `hub_updated` 状态快照，新订阅者先收到快照再收实时事件；Hub 断开时广播 `status.connected=false`，被手动接管 CLI 槽位时标记 `replaced=true` 并停止重连。
 - 事件只做实时的主题分发，不保存历史；短信持久记录仍以 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 为准。
+- 可选配置文件 `/etc/ufi-bridge/config.json`（支持 `hub_addr`、`hub_env`、`socket`、`target`、`client_id`、`client_name`、`reconnect_secs`）；优先级为环境变量 > 配置文件 > 默认值。管理台“设置”页写入 `client_name` 与 `reconnect_secs` 并重启服务。
 
 构建与测试：
 

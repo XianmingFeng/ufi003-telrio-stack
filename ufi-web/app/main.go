@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -272,10 +273,23 @@ func tailnet() M {
 }
 
 type barkConfig struct {
-	DeviceKey  string   `json:"device_key"`
-	DeviceKeys []string `json:"device_keys"`
-	Server     string   `json:"server"`
-	Group      string   `json:"group"`
+	Server        string   `json:"server"`
+	DeviceKey     string   `json:"device_key"`
+	DeviceKeys    []string `json:"device_keys"`
+	Group         string   `json:"group"`
+	Sound         string   `json:"sound"`
+	Level         string   `json:"level"`
+	Title         string   `json:"title"`
+	IncludeSender bool     `json:"include_sender"`
+	IncludeLine   bool     `json:"include_line"`
+	SMSFile       string   `json:"sms_file"`
+	StateFile     string   `json:"state_file"`
+	BridgeSocket  string   `json:"bridge_socket"`
+	PollMS        int      `json:"poll_ms"`
+	TimeoutSec    int      `json:"timeout_sec"`
+	RetryMaxSec   int      `json:"retry_max_sec"`
+	MaxPending    int      `json:"max_pending"`
+	MaxSeen       int      `json:"max_seen"`
 }
 
 type barkState struct {
@@ -287,13 +301,13 @@ func barkStatus(configPath, statePath string) M {
 	var cfg barkConfig
 	if raw := read(configPath); raw != "" && json.Unmarshal([]byte(raw), &cfg) == nil {
 		keys := 0
-		if strings.TrimSpace(cfg.DeviceKey) != "" {
-			keys++
-		}
 		for _, key := range cfg.DeviceKeys {
 			if strings.TrimSpace(key) != "" {
 				keys++
 			}
+		}
+		if keys == 0 && strings.TrimSpace(cfg.DeviceKey) != "" {
+			keys = 1
 		}
 		out["configured"] = keys > 0
 		out["keys"] = keys
@@ -312,7 +326,7 @@ func barkStatus(configPath, statePath string) M {
 }
 
 func barkInfo() M {
-	return barkStatus("/etc/ufi-bark/config.json", "/var/lib/ufi-bark/state.json")
+	return barkStatus(barkConfigPath, barkStatePath)
 }
 
 func services() M {
@@ -1193,14 +1207,20 @@ func serveAsset(w http.ResponseWriter, r *http.Request, a asset, cache string, c
 	w.Write(body)
 }
 
-var serveName string
+var serveName atomic.Value
+
+func currentServeName() string {
+	name, _ := serveName.Load().(string)
+	return name
+}
 
 func trustedServe(r *http.Request) bool {
-	if serveName == "" || r.TLS != nil {
+	name := currentServeName()
+	if name == "" || r.TLS != nil {
 		return false
 	}
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return peer == "127.0.0.1" && (r.Host == serveName || r.Host == serveName+":443")
+	return peer == "127.0.0.1" && (r.Host == name || r.Host == name+":443")
 }
 func secureReq(r *http.Request) bool { return r.TLS != nil || trustedServe(r) }
 func serve(w http.ResponseWriter, r *http.Request) {
@@ -1282,6 +1302,19 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/status":
 		result(w, 200, state())
+	case r.Method == "GET" && r.URL.Path == "/api/settings":
+		result(w, 200, settingsView())
+	case r.Method == "POST" && r.URL.Path == "/api/settings":
+		var in settingsInput
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in) != nil {
+			result(w, 400, M{"error": "请检查输入"})
+			return
+		}
+		if e := saveSettings(in); e != nil {
+			result(w, 400, M{"error": e.Error()})
+			return
+		}
+		result(w, 200, M{"ok": true})
 	case r.Method == "POST" && r.URL.Path == "/api/logout":
 		result(w, 200, M{"ok": true})
 	case r.Method == "POST" && r.URL.Path == "/api/password":
@@ -1311,7 +1344,7 @@ func server(addr string) *http.Server {
 	return &http.Server{Addr: addr, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
 }
 func main() {
-	serveName = read(cfg + "serve-name")
+	serveName.Store(read(serveNamePath))
 	if err := loadPassword(); err != nil {
 		log.Fatal(err)
 	}

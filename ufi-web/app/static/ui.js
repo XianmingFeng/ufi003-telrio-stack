@@ -24,7 +24,7 @@ const labels={'telrio-hub':'Telrio Hub','telrio-node':'Telrio Node',tailscaled:'
 const powers={reboot:'重启设备',poweroff:'关闭设备'};
 const ops={add:'新增网络',edit:'保存配置',forget:'删除网络',connect:'切换网络',restart:'重启服务',cell:'蜂窝设置',led:'指示灯',tail:'登录 Tailscale',...powers};
 const radioOps={on:'开启蜂窝',off:'关闭蜂窝',volte:'优先 VoLTE',vowifi:'优先 VoWiFi'};
-let d=null,tab='overview',selected=null,nearby=null,events=[],toastTimer,staleTimer,busy=false,loading=false,active=false,gen=0;
+let d=null,tab='overview',selected=null,nearby=null,events=[],toastTimer,staleTimer,busy=false,loading=false,active=false,gen=0,settings=null;
 function metrics(){
  const v=d.graph||[],now=v.at(-1)||{},ram=d.mem||{},used=(ram.total||0)-(ram.avail||0),root=d.root||{},cpu=v.map(x=>x.CPU),c=now.CPU;
  return '<div class="metrics">'+
@@ -69,6 +69,102 @@ function svcTable(){
  return '<tr><td>'+l+'</td><td>'+flag(ok?'运行中':a.state==='activating'?'启动中':a.state==='inactive'?'停止':'异常',ok?'ok':'warn')+'</td><td class="less mono">'+esc(vers[key])+'</td><td class="optional mono">'+(a.rss?(a.rss/1024).toFixed(1)+' MiB':'—')+'</td><td class="less mono">'+(ok?span(d.up-a.since):'—')+'</td><td class="less">'+(a.enabled==='enabled'?'启用':'关闭')+'</td><td><div class="actions">'+(key!=='ufi-web'?bt('restart','重启',key,'',!!(d.sim||{}).calls):'—')+'</div></td></tr>'}).join('');
  return box('系统服务','<span class="tag">'+Object.keys(labels).filter(x=>svcs[x]?.state==='active').length+' / '+Object.keys(labels).length+'</span>',table(['服务','状态',['版本','less'],['内存','optional'],['运行时长','less'],['自启','less'],'操作'],rows,'service-table'))
 }
+function unitState(key){
+ const a=(d.svc||{})[key]||{};
+ return a.state==='active'?flag('运行中','ok'):flag(a.state==='activating'?'启动中':a.state==='inactive'?'已停止':'异常','warn');
+}
+function settingsPage(){
+ if(!settings)return box('设置','','<div class="empty">正在读取配置…</div>');
+ const s=settings,b=s.bark||{},g=s.bridge||{},w=s.web||{},sys=s.system||{},led=s.led||{},fixed=sys.fixed||{};
+ const night=(d.led||{}).night==='true'||!!led.dark;
+ const barkCard=box('短信 Bark 推送配置',bt('settings-bark','编辑配置','','primary'),
+  list(
+   [['服务状态',unitState('ufi-bark')],['设备 Key',b.configured?flag((b.keys||0)+' 个设备已配置','ok'):flag('未配置','warn')]],
+   [['Bark 服务器',mono(b.server)],['通知分组',esc(b.group||'—')]],
+   [['级别 / 标题',esc((b.level||'默认')+' · '+(b.title||'—'))],['待发队列',mono(((d.bark||{}).pending||0)+' 条')]],
+   [['桥接套接字',mono(b.bridge_socket)],['文件扫描间隔',mono((b.poll_ms||1000)+' ms')]]
+  ),
+  '<span class="muted">配置文件 /etc/ufi-bark/config.json（0600），保存后自动重启 ufi-bark；设备 Key 只写不读。</span>');
+ const bridgeCard=box('事件桥配置',bt('settings-bridge','编辑配置','','primary'),
+  list(
+   [['服务状态',unitState('ufi-bridge')],['Hub 地址',mono(g.hub_addr)]],
+   [['本地套接字',mono(g.socket)],['目标节点',mono(g.target)]],
+   [['客户端 ID',mono(g.client_id)],['客户端名称',esc(g.client_name)]],
+   [['重连间隔',mono((g.reconnect_secs||3)+' s')],['Hub 令牌文件',mono(g.hub_env)]]
+  ),
+  '<span class="muted">可编辑客户端显示名与重连间隔；套接字、目标节点与 client ID 关联 ufi-led / ufi-bark，修改需同步调整系统配置。保存后自动重启 ufi-bridge。</span>');
+ const webCard=box('管理台 / Tailscale 配置',bt('settings-web','编辑配置','','primary')+bt('password','修改密码'),
+  list(
+   [['Tailscale Serve 域名',mono(w.serve_name||'—')],['Tailscale 登录主机名',mono(w.tailnet_hostname||'（未设置）')]],
+   [['管理台账号',mono('admin')],['管理台地址',mono('127.0.0.1:8180 · :8443')]]
+  ),
+  '<span class="muted">Serve 域名用于校验 Tailscale Serve 反代来源；登录主机名用于 tailscale up --hostname。Serve 域名留空会停用 Tailnet 入口。</span>');
+ const sysCard=box('系统时间与主机',bt('settings-system','编辑配置','','primary'),
+  list(
+   [['时区',mono(sys.timezone||'—')],['NTP 对时',sys.ntp?flag('开启','ok'):flag('关闭','warn')]],
+   [['时钟同步',sys.time_sync?flag('正常','ok'):flag('待同步','warn')],['主机名',mono(sys.hostname||'—')]]
+  ),
+  '<span class="muted">主机名同时作为 Telrio 节点 ID 和桥接器目标，不在此页修改；时区与 NTP 通过 timedatectl 设置。</span>');
+ const ledCard=box('指示灯配置',bt('led',night?'恢复指示灯':'夜间熄灯',night?'on':'off'),
+  list(
+   [['夜间模式',night?flag('已开启','muted'):flag('关闭','ok')],['目标节点',mono(sys.hostname||'—')]],
+   [['事件主题',mono('state · sms_notice · call_notice')],['桥接套接字',mono(fixed.bridge_socket)]]
+  ),
+  '<span class="muted">ufi-led 无独立配置文件；灯光状态与模式见总览 / 系统页。</span>');
+ const fixedCard=box('系统固定配置',d.guard?flag('安全策略已生效','ok'):flag('安全策略待检查','warn'),
+  list(
+   [['Telrio Hub',mono(fixed.hub_addr)],['Telrio 数据目录',mono(fixed.data_dir)]],
+   [['Hub 令牌文件',mono((fixed.hub_env||'')+'（不显示内容）')],['看门狗',esc(fixed.watchdog)]],
+   [['状态文件',mono(fixed.led_status)],['面板状态',mono(fixed.led_live)]]
+  ),
+  '<span class="muted">Telrio 令牌、ufi-guard/nftables、tailscale-watchdog 等由安装流程与系统文件管理，避免在网页直接编辑安全策略。</span>');
+ return grid(barkCard,bridgeCard)+grid(webCard,sysCard)+grid(ledCard,fixedCard);
+}
+async function loadSettings(){settings=await api('settings')}
+async function openSettings(kind){
+ try{if(!settings)await loadSettings()}catch(e){notify(e.message);return}
+ const s=settings||{},b=s.bark||{},g=s.bridge||{},w=s.web||{},sys=s.system||{};
+ if(kind==='bark'){
+  const keyNote=b.configured?('已配置 '+(b.keys||0)+' 个设备；留空保持不变'):'未配置；填写 Bark App 的设备 Key';
+  const levels=[['','默认'],['active','active'],['timeSensitive','timeSensitive'],['passive','passive'],['critical','critical']].map(x=>'<option value="'+x[0]+'"'+((b.level||'')===x[0]?' selected':'')+'>'+x[1]+'</option>').join('');
+  const html='<label>Bark 服务器<input name="server" required value="'+esc(b.server||'')+'"></label>'+
+   '<label>设备 Key（单设备，留空保持不变）<input name="device_key" type="password" autocomplete="off" placeholder="'+esc(keyNote)+'"></label>'+
+   '<label>多设备 Key（每行一个，留空保持不变）<textarea name="device_keys" rows="2" placeholder="'+esc(b.configured?'留空保持不变':'无')+'"></textarea></label>'+
+   '<label><input type="checkbox" name="clear_keys">清空已保存的设备 Key</label>'+
+   '<label>通知分组<input name="group" value="'+esc(b.group||'')+'"></label>'+
+   '<label>通知标题<input name="title" value="'+esc(b.title||'')+'"></label>'+
+   '<label>通知级别<select name="level">'+levels+'</select></label>'+
+   '<label>铃声<input name="sound" value="'+esc(b.sound||'')+'"></label>'+
+   '<label><input type="checkbox" name="include_sender" '+(b.include_sender?'checked':'')+'>标题包含发送号码</label>'+
+   '<label><input type="checkbox" name="include_line" '+(b.include_line?'checked':'')+'>副标题显示线路</label>'+
+   '<label>桥接器套接字<input name="bridge_socket" value="'+esc(b.bridge_socket||'')+'"></label>'+
+   '<label>短信文件<input name="sms_file" value="'+esc(b.sms_file||'')+'"></label>'+
+   '<label>状态文件<input name="state_file" value="'+esc(b.state_file||'')+'"></label>'+
+   '<label>文件轮询间隔（毫秒）<input name="poll_ms" type="number" min="100" value="'+esc(b.poll_ms??1000)+'"></label>'+
+   '<label>Bark HTTP 超时（秒）<input name="timeout_sec" type="number" min="1" value="'+esc(b.timeout_sec??10)+'"></label>'+
+   '<label>重试最大间隔（秒）<input name="retry_max_sec" type="number" min="1" value="'+esc(b.retry_max_sec??60)+'"></label>'+
+   '<label>待发队列上限<input name="max_pending" type="number" min="1" value="'+esc(b.max_pending??100)+'"></label>'+
+   '<label>去重记忆上限<input name="max_seen" type="number" min="1" value="'+esc(b.max_seen??2000)+'"></label>';
+  selected={op:'settings-bark'};modal('编辑 Bark 推送配置',html,'保存并重启');
+ }else if(kind==='bridge'){
+  const html='<label>客户端名称（Hub 显示名）<input name="client_name" required maxlength="64" value="'+esc(g.client_name||'')+'"></label>'+
+   '<label>断线重连间隔（秒）<input name="reconnect_secs" type="number" min="1" max="3600" value="'+esc(g.reconnect_secs??3)+'"></label>'+
+   '<p class="muted">只读：Hub '+esc(g.hub_addr||'')+' · 套接字 '+esc(g.socket||'')+' · 目标节点 '+esc(g.target||'')+' · client ID '+esc(g.client_id||'')+'。</p>';
+  selected={op:'settings-bridge'};modal('编辑事件桥配置',html,'保存并重启');
+ }else if(kind==='web'){
+  const html='<label>Tailscale Serve 域名<input name="serve_name" value="'+esc(w.serve_name||'')+'" placeholder="example-node.example.ts.net"></label>'+
+   '<p class="muted">留空会停用 Tailscale Serve 域名信任，Tailnet 入口将无法打开管理台；仍可通过 USB / 局域网访问。</p>'+
+   '<label>Tailscale 登录主机名（可留空）<input name="tailnet_hostname" value="'+esc(w.tailnet_hostname||'')+'" placeholder="example-host"></label>'+
+   '<p class="muted">登录主机名用于下一次 tailscale up --hostname；Serve 域名修改立即生效。</p>';
+  selected={op:'settings-web'};modal('编辑管理台 / Tailscale 配置',html,'保存');
+ }else if(kind==='system'){
+  const zones=['Etc/UTC','Asia/Shanghai','Asia/Hong_Kong','Asia/Tokyo','Asia/Singapore','Europe/London','Europe/Berlin','America/New_York','America/Los_Angeles'];
+  const html='<label>时区<input name="timezone" list="tzs" required value="'+esc(sys.timezone||'Etc/UTC')+'"></label><datalist id="tzs">'+zones.map(z=>'<option value="'+z+'"></option>').join('')+'</datalist>'+
+   '<label><input type="checkbox" name="ntp" '+(sys.ntp?'checked':'')+'>启用 NTP 自动对时（systemd-timesyncd）</label>'+
+   '<p class="muted">主机名 '+esc(sys.hostname||'—')+' 同时是 Telrio 节点 ID 与桥接器目标，不在此修改。时区须为 IANA 名称（如 Asia/Hong_Kong）。</p>';
+  selected={op:'settings-system'};modal('编辑系统时间配置',html,'保存');
+ }
+}
 function ledBox(){
  const {network:n,line:l,night:nt}=d.led||{},off=nt==='true';
  let col=({Ready:'green',Attached:'green',Active:'green',Ringing:'amber'})[l]||'red';
@@ -106,7 +202,7 @@ function render(){
  if(!active||!d)return
  $('#clock').textContent=clock(d.now);$('#uptime').textContent='运行 '+span(d.up);
  document.querySelectorAll('[data-page]').forEach(el=>{el.classList.toggle('selected',el.dataset.page===tab);el.setAttribute('aria-current',el.dataset.page===tab?'page':'false')});
- const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+grid(barkBox(),ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),services:()=>block(svcTable())+grid(telrio(),tsBox())+block(barkBox()),system:systemPage};
+ const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+grid(barkBox(),ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),services:()=>block(svcTable())+grid(telrio(),tsBox())+block(barkBox()),system:systemPage,settings:settingsPage};
  const focused=document.activeElement.closest('#content button');
  const pos=focused?[...document.querySelectorAll('#content button')].indexOf(focused):-1;
  const html=parts[tab]();const root=$('#content');const tmp=document.createElement('div');tmp.innerHTML=html;
@@ -136,7 +232,7 @@ async function refresh(force=false){
 }
 const action=a=>api('action',a);
 async function historyList(){events=(await action({op:'events'})).items||[];render()}
-async function go(name){if(!['overview','wifi','cell','services','system'].includes(name))return;tab=name;render();window.scrollTo(0,0);if(tab==='system')await historyList();await refresh()}
+async function go(name){if(!['overview','wifi','cell','services','system','settings'].includes(name))return;tab=name;window.scrollTo(0,0);if(tab==='system')await historyList();if(tab==='settings')await loadSettings();render();await refresh()}
 $('#signin').addEventListener('submit',async e=>{
  e.preventDefault();const f=e.target;btypes(f,true);$('#err').textContent=''
  try{await api('login',{user:f.user.value,password:f.password.value});f.password.value='';await refresh(true)}
@@ -166,6 +262,17 @@ $('#editor').addEventListener('submit',async e=>{
  if(['edit','add'].includes(a.op)){const f=e.target.elements;Object.assign(a,{ssid:f.ssid.value,psk:f.psk.value,priority:Number(f.priority.value),auto:f.auto.checked})}
  busy=true;btypes(e.target,true);$('#dialogError').textContent='处理中…'
  try{
+ if(String(a.op).startsWith('settings-')){
+  const f=e.target.elements;let payload={};
+  if(a.op==='settings-bark'){payload={section:'bark',server:f.server.value,device_key:f.device_key.value,device_keys:f.device_keys.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),clear_keys:f.clear_keys.checked,group:f.group.value,sound:f.sound.value,level:f.level.value,title:f.title.value,include_sender:f.include_sender.checked,include_line:f.include_line.checked,bridge_socket:f.bridge_socket.value,sms_file:f.sms_file.value,state_file:f.state_file.value,poll_ms:Number(f.poll_ms.value),timeout_sec:Number(f.timeout_sec.value),retry_max_sec:Number(f.retry_max_sec.value),max_pending:Number(f.max_pending.value),max_seen:Number(f.max_seen.value)}}
+  else if(a.op==='settings-bridge'){payload={section:'bridge',client_name:f.client_name.value,reconnect_secs:Number(f.reconnect_secs.value)}}
+  else if(a.op==='settings-web'){payload={section:'web',serve_name:f.serve_name.value,tailnet_hostname:f.tailnet_hostname.value}}
+  else if(a.op==='settings-system'){payload={section:'system',timezone:f.timezone.value,ntp:f.ntp.checked}}
+  await api('settings',payload);
+  $('#modal').close();$('#fields').replaceChildren();notify('设置已保存');
+  try{await loadSettings()}catch(_){}
+  render();setTimeout(()=>refresh(true),800);return;
+ }
  if(a.op==='password'){
   const f=e.target.elements,current=f.current.value,next=f.next.value,repeat=f.repeat.value;
   if([...next].length<12||[...next].length>128||!next.trim())throw Error('新密码须为 12–128 个字符')
@@ -192,6 +299,7 @@ document.addEventListener('click',async e=>{
  if(op==='logout'){await api('logout',{});viewAuth();tab='overview';return}
  if(op==='reload'){await refresh(true);return}
  if(op==='page')return await go(id)
+ if(['settings-bark','settings-bridge','settings-web','settings-system'].includes(op))return await openSettings(op.slice('settings-'.length))
  if(op==='events')return await historyList()
  if(['add','edit','nearby'].includes(op))return profileForm(op,id)
  if(op==='led'||op==='scan'){

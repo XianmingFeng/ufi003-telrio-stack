@@ -80,7 +80,9 @@
 
 常见 `error`：`no_hub_session`、`hub_disconnected`、`busy`、`no_card`、`invalid_action`、`unknown_command`、`timeout`。
 
-## 环境变量
+## 配置文件与环境变量
+
+可选读取 `/etc/ufi-bridge/config.json`（可用环境变量 `UFI_BRIDGE_CONFIG` 指定其他路径），支持字段 `hub_addr`、`hub_env`、`socket`、`target`、`client_id`、`client_name`、`reconnect_secs`。优先级为环境变量 > 配置文件 > 默认值；文件缺失或解析失败时使用默认值。`ufi-web` 的“设置”页只修改 `client_name` 与 `reconnect_secs`，保存后由 systemd 重启桥接器。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -119,7 +121,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 TARGET_HOST=<主机名> sh /root/ufi-bridge-stage/install
 ```
 
-脚本安装到 `/usr/local/lib/ufi-bridge/ufi-bridge`、`/etc/systemd/system/ufi-bridge.service`，启用并重启服务，检查 `/run/ufi-bridge/hub.sock` 已创建。
+脚本创建 `/etc/ufi-bridge`（0700），安装到 `/usr/local/lib/ufi-bridge/ufi-bridge`、`/etc/systemd/system/ufi-bridge.service`，启用并重启服务，检查 `/run/ufi-bridge/hub.sock` 已创建。
 
 从旧版 `ufi-led` 直连 Hub 升级时，先停止旧 `ufi-led` 再启动 `ufi-bridge`，然后安装订阅桥接器的新版 `ufi-led`；否则两个使用同一 `client_id` 的客户端会互相替换会话。
 

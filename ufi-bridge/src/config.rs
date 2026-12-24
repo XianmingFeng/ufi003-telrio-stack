@@ -1,11 +1,41 @@
 use std::time::Duration;
 
+use serde::Deserialize;
+
 pub const DEFAULT_HUB_ADDR: &str = "127.0.0.1:9472";
 pub const DEFAULT_HUB_ENV: &str = "/etc/telrio/hub.env";
 pub const DEFAULT_SOCKET: &str = "/run/ufi-bridge/hub.sock";
 pub const DEFAULT_TARGET: &str = "example-node";
 pub const DEFAULT_CLIENT_NAME: &str = "UFI003 Bridge";
 pub const DEFAULT_RECONNECT_SECS: u64 = 3;
+pub const DEFAULT_CONFIG: &str = "/etc/ufi-bridge/config.json";
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct FileConfig {
+    hub_addr: Option<String>,
+    hub_env: Option<String>,
+    socket: Option<String>,
+    target: Option<String>,
+    client_id: Option<String>,
+    client_name: Option<String>,
+    reconnect_secs: Option<u64>,
+}
+
+impl FileConfig {
+    fn lookup(&self, key: &str) -> Option<String> {
+        match key {
+            "UFI_HUB_ADDR" => self.hub_addr.clone(),
+            "UFI_HUB_ENV" => self.hub_env.clone(),
+            "UFI_BRIDGE_SOCKET" => self.socket.clone(),
+            "UFI_NODE_ID" => self.target.clone(),
+            "UFI_BRIDGE_CLIENT_ID" => self.client_id.clone(),
+            "UFI_BRIDGE_CLIENT_NAME" => self.client_name.clone(),
+            "UFI_BRIDGE_RECONNECT_SECS" => self.reconnect_secs.map(|value| value.to_string()),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -19,16 +49,26 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
-        Self::resolve(|key| std::env::var(key).ok(), hostname())
+    /// Load the optional JSON config file, then apply environment overrides.
+    pub fn load() -> Self {
+        let file = load_file_config();
+        Self::resolve_from(|key| std::env::var(key).ok(), &file, hostname())
     }
 
     pub fn resolve<F>(lookup: F, default_target: String) -> Self
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::resolve_from(lookup, &FileConfig::default(), default_target)
+    }
+
+    fn resolve_from<F>(env: F, file: &FileConfig, default_target: String) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let get = |key: &str| {
-            lookup(key)
+            env(key)
+                .or_else(|| file.lookup(key))
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
         };
@@ -53,6 +93,24 @@ impl Config {
 
     pub fn reconnect(&self) -> Duration {
         Duration::from_secs(self.reconnect_secs)
+    }
+}
+
+fn load_file_config() -> FileConfig {
+    let path = std::env::var("UFI_BRIDGE_CONFIG")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_CONFIG.to_string());
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return FileConfig::default();
+    };
+    match serde_json::from_str::<FileConfig>(&raw) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            eprintln!("ufi-bridge: ignoring invalid config {path}: {error}");
+            FileConfig::default()
+        }
     }
 }
 
@@ -119,5 +177,23 @@ mod tests {
         assert_eq!(cfg.reconnect_secs, DEFAULT_RECONNECT_SECS);
         let cfg = Config::resolve(lookup("UFI_BRIDGE_RECONNECT_SECS", "bad"), "n".into());
         assert_eq!(cfg.reconnect_secs, DEFAULT_RECONNECT_SECS);
+    }
+
+    #[test]
+    fn file_config_overrides_defaults_and_env_wins() {
+        let file: FileConfig =
+            serde_json::from_str(r#"{"client_name":"File Bridge","reconnect_secs":9}"#).unwrap();
+        let cfg = Config::resolve_from(|_| None, &file, "node-a".into());
+        assert_eq!(cfg.client_name, "File Bridge");
+        assert_eq!(cfg.reconnect_secs, 9);
+        assert_eq!(cfg.target, "node-a");
+
+        let cfg = Config::resolve_from(
+            |key| (key == "UFI_BRIDGE_CLIENT_NAME").then(|| "Env Bridge".to_string()),
+            &file,
+            "node-a".into(),
+        );
+        assert_eq!(cfg.client_name, "Env Bridge");
+        assert_eq!(cfg.reconnect_secs, 9);
     }
 }

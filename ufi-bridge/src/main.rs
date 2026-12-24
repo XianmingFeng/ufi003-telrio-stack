@@ -32,7 +32,7 @@ async fn main() -> io::Result<()> {
 }
 
 async fn run() -> io::Result<()> {
-    let cfg = Config::from_env();
+    let cfg = Config::load();
     let (tx, rx) = mpsc::channel::<Internal>(256);
     let actor = tokio::spawn(Bridge::new(cfg.target.clone()).run(rx));
     let observer = tokio::spawn(session::observe(cfg.clone(), tx.clone()));

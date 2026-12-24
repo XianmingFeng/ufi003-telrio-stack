@@ -7,6 +7,7 @@ test -r /etc/telrio/hub.env
 sha256sum -c BRIDGE.SHA
 ./ufi-bridge --test
 install -d -m 755 /usr/local/lib/ufi-bridge
+install -d -m 700 /etc/ufi-bridge
 install -m 755 ufi-bridge /usr/local/lib/ufi-bridge/ufi-bridge.new
 mv /usr/local/lib/ufi-bridge/ufi-bridge.new /usr/local/lib/ufi-bridge/ufi-bridge
 install -m 644 ufi-bridge.service /etc/systemd/system/ufi-bridge.service

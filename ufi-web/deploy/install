@@ -6,6 +6,7 @@ test "$(hostname)" = "${TARGET_HOST:-example-node}"
 sha256sum -c WEB.SHA
 systemctl is-active ufi-guard
 install -d -m 755 /usr/local/lib/ufi-web
+install -d -m 700 /etc/ufi-bark /etc/ufi-bridge
 install -m 755 ufi-web /usr/local/lib/ufi-web/ufi-web.new
 mv /usr/local/lib/ufi-web/ufi-web.new /usr/local/lib/ufi-web/ufi-web
 if ! test -e /var/lib/ufi-web/admin.hash && ! test -e /etc/ufi-web/admin; then openssl rand -hex 12 > /etc/ufi-web/admin; fi
