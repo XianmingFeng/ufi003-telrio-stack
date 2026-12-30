@@ -40,11 +40,12 @@ type M = map[string]any
 
 const (
 	cfg              = "/etc/ufi-web/"
-	bridgeSocket     = "/run/ufi-bridge/hub.sock"
 	legacyPBKDF2Iter = 600000
 	pbkdf2Iterations = 65536
 	sessionTTL       = 30 * 24 * time.Hour
 )
+
+var bridgeSocket = "/run/ufi-bridge/hub.sock"
 
 var units = []string{"telrio-hub", "telrio-node", "tailscaled", "ufi-bridge", "ufi-led", "ufi-bark", "ufi-web"}
 var restartable = []string{"telrio-hub", "telrio-node", "tailscaled", "ufi-bridge", "ufi-led", "ufi-bark"}
@@ -290,6 +291,7 @@ type barkConfig struct {
 	SMSFile       string   `json:"sms_file"`
 	StateFile     string   `json:"state_file"`
 	BridgeSocket  string   `json:"bridge_socket"`
+	DeviceID      string   `json:"device_id"`
 	PollMS        int      `json:"poll_ms"`
 	TimeoutSec    int      `json:"timeout_sec"`
 	RetryMaxSec   int      `json:"retry_max_sec"`
@@ -376,13 +378,14 @@ func state() M {
 	w := addr("wlan0")
 	t := addr("tailscale0")
 	up, _, _ := strings.Cut(read("/proc/uptime"), ".")
+	esim := esimView()
 	mu.Lock()
 	defer mu.Unlock()
 	display := append([]Sample{}, samples...)
 	return M{"device": "example-node", "guard": sys["guard"], "version": osVersion, "kernel": kernel, "hub": hubVersion, "node": nodeVersion, "tsVersion": tsVersion,
 		"now": time.Now().Unix(), "up": num(up), "mem": memory, "temp": temperature, "graph": display,
 		"root": disk("/"), "data": disk("/srv/node-data"), "wear": read("/sys/block/mmcblk0/device/life_time"), "eol": read("/sys/block/mmcblk0/device/pre_eol_info"),
-		"wifi": nw, "ip": w, "tip": t, "usb": addr("usb0"), "ts": sys["ts"], "svc": sys["svc"], "bark": sys["bark"], "sim": sim, "rf": rf,
+		"wifi": nw, "ip": w, "tip": t, "usb": addr("usb0"), "ts": sys["ts"], "svc": sys["svc"], "bark": sys["bark"], "sim": sim, "rf": rf, "esim": esim,
 		"led": pairs("/run/ufi-led/status", "="), "timeSync": exists("/run/systemd/timesync/synchronized"), "stale": !(sysFresh && wifiFresh && rfFresh)}
 }
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
@@ -1368,6 +1371,20 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changePasswordUI(w, r, in)
+	case r.Method == "GET" && r.URL.Path == "/api/esim":
+		result(w, 200, esimView())
+	case r.Method == "POST" && r.URL.Path == "/api/esim":
+		var in esimRequest
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, esimMaxBody)).Decode(&in) != nil {
+			result(w, 400, M{"error": "请检查输入"})
+			return
+		}
+		m, e := esimAction(in)
+		if e != nil {
+			result(w, 400, M{"error": e.Error()})
+		} else {
+			result(w, 200, m)
+		}
 	case r.Method == "POST" && r.URL.Path == "/api/action":
 		var a Action
 		if !parse(&a) {
@@ -1385,7 +1402,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func server(addr string) *http.Server {
-	return &http.Server{Addr: addr, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
+	return &http.Server{Addr: addr, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 340 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
 }
 func main() {
 	serveName.Store(read(serveNamePath))

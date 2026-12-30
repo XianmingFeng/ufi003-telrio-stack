@@ -1,0 +1,6 @@
+{
+  "hub_addr": "127.0.0.1:9472",
+  "hub_env": "/etc/telrio/hub.env",
+  "client_name": "UFI003 Bridge",
+  "reconnect_secs": 3
+}

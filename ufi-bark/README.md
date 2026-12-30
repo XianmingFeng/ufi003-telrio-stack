@@ -33,6 +33,7 @@
 | `sms_file` | `/srv/node-data/telrio/node/sms.jsonl` | Telrio Node 短信历史路径 |
 | `state_file` | `/var/lib/ufi-bark/state.json` | 去重与待发队列持久化路径 |
 | `bridge_socket` | `/run/ufi-bridge/hub.sock` | `ufi-bridge` 本地套接字；设为空字符串可关闭事件订阅，仅使用文件扫描 |
+| `device_id` | 主机名 | 单 Hub 多节点时只处理桥接事件中 `device_id` 匹配的记录（文件扫描路径始终只读本机 `sms.jsonl`）；留空回落到主机名 |
 | `poll_ms` | `1000` | 短信文件扫描间隔（毫秒，最小 100）；桥接事件到达时立即触发处理 |
 | `timeout_sec` | `10` | Bark HTTP 超时 |
 | `retry_max_sec` | `60` | 失败重试最大退避间隔 |

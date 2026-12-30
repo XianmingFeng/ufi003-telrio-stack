@@ -20,6 +20,7 @@ const metric=(n,v,u,c,more,meta)=>'<div class="metric"><div class="row">'+n+'<sp
 const stages={queued:'排队',card_busy:'卡忙',sim:'读卡',switching:'切卡',attach:'正在驻网',bearer:'建立 IMS 通道',ike:'连接 ePDG',ike_auth:'ePDG 认证',register:'注册中',registered:'已注册',leaving:'注销中',retry:'重试中'};
 const tsstate={Running:'在线',Stopped:'已停止',NeedsLogin:'待登录',NeedsMachineAuth:'待批准',Starting:'连接中',Unavailable:'不可用',NoState:'未就绪'};
 const issue={dns:'DNS 解析失败',timeout:'连接超时',refused:'连接被拒绝',radio:'蜂窝已关闭',denied:'注册被拒绝',ike:'隧道连接失败',retry:'注册重试中'};
+const esimStages={authenticating:'认证中',downloading:'下载中',writing:'写入中'};
 const labels={'telrio-hub':'Telrio Hub','telrio-node':'Telrio Node',tailscaled:'Tailscale','ufi-bridge':'事件桥','ufi-led':'指示灯','ufi-bark':'短信推送','ufi-web':'管理台'};
 const powers={reboot:'重启设备',poweroff:'关闭设备'};
 const ops={add:'新增网络',edit:'保存配置',forget:'删除网络',connect:'切换网络',restart:'重启服务',cell:'蜂窝设置',led:'指示灯',tail:'登录 Tailscale',...powers};
@@ -63,7 +64,7 @@ function tsBox(){
  return box('Tailscale',tsFlag(),list([['地址',mono(d.tip)],['网络',esc(t.net||'—')]],[['设备',esc(t.name||'—')],['版本',mono(d.tsVersion)]],[['DNS',mono(t.dns)]]),!t.online?(t.state==='NeedsLogin'||t.state==='Stopped'?bt('tail',t.state==='Stopped'?'连接':'授权登录','','primary'):''):'')
 }
 function svcTable(){
- let vers={'telrio-hub':d.hub,'telrio-node':d.node,'tailscaled':d.tsVersion,'ufi-bridge':'1.0','ufi-led':'1.1','ufi-bark':'1.0','ufi-web':'1.0'};
+ let vers={'telrio-hub':d.hub,'telrio-node':d.node,'tailscaled':d.tsVersion,'ufi-bridge':'1.1','ufi-led':'1.1','ufi-bark':'1.0','ufi-web':'1.1'};
  const svcs=d.svc||{};
  const rows=Object.entries(labels).map(([key,l])=>{let a=svcs[key]||{},ok=a.state==='active';
  return '<tr><td>'+l+'</td><td>'+flag(ok?'运行中':a.state==='activating'?'启动中':a.state==='inactive'?'停止':'异常',ok?'ok':'warn')+'</td><td class="less mono">'+esc(vers[key])+'</td><td class="optional mono">'+(a.rss?(a.rss/1024).toFixed(1)+' MiB':'—')+'</td><td class="less mono">'+(ok?span(d.up-a.since):'—')+'</td><td class="less">'+(a.enabled==='enabled'?'启用':'关闭')+'</td><td><div class="actions">'+(key!=='ufi-web'?bt('restart','重启',key,'',!!(d.sim||{}).calls):'—')+'</div></td></tr>'}).join('');
@@ -224,6 +225,32 @@ function barkBox(){
   [['服务器',mono(b.server||'api.day.app')]]
  ))
 }
+function composeCode(smdp,code){
+ const s=String(smdp||'').trim(),c=String(code||'').trim();
+ const strip=x=>x.trim().replace(/^https?:\/\//i,'').replace(/\/+$/,'');
+ const isLpa=x=>/^lpa:/i.test(x)||x.startsWith('1$');
+ const smdpOf=x=>{let t=x.trim();if(/^lpa:/i.test(t))t=t.slice(4).trim();if(!t.startsWith('1$'))return '';const r=t.slice(2),i=r.indexOf('$');return i<0?'':strip(r.slice(0,i))};
+ if(isLpa(s))return s;
+ if(isLpa(c)){if(!s)return c;const m=smdpOf(c);if(m&&strip(s).toLowerCase()===m.toLowerCase())return c}
+ const host=strip(s);if(!host||!c)return '';
+ return 'LPA:1$'+host+'$'+c
+}
+function esimSlotLabel(slot){return ({physical:'实体 SIM',euicc:'eUICC',empty:'卡槽为空',no_hardware:'未检测到卡槽',probing:'识别中',fault:'卡故障'})[slot]||slot||'未识别'}
+function esimPage(){
+ const e=d.esim||{},profiles=Array.isArray(e.profiles)?e.profiles:[],online=!!e.online;
+ const state=e.connected?flag(online?'节点在线':'节点离线',online?'ok':'bad'):flag('未连接','warn');
+ if(e.slot!=='euicc')return block(box('eSIM',state,list([['卡槽',esc(esimSlotLabel(e.slot))],['EID',mono('—')]])));
+ const inst=e.install,busyInstall=!!inst;
+ const rows=profiles.map(p=>{
+  const active=!!p.enabled||p.iccid===e.active_iccid,name=p.name||p.nickname||p.default_name||'—';
+  return '<tr><td>'+esc(name)+'</td><td data-label="运营商">'+esc(p.provider||'—')+'</td><td data-label="ICCID" class="mono">'+esc(p.iccid)+'</td><td>'+(active?flag('使用中','ok'):flag('未启用','muted'))+'</td><td class="actionCell"><div class="actions">'+bt('esim-switch','切换',p.iccid,'',active||busyInstall)+bt('esim-rename','重命名',p.iccid,'',busyInstall)+bt('esim-delete','删除',p.iccid,'danger',busyInstall)+'</div></td></tr>'}).join('');
+ const stage=inst?esimStages[inst.stage]||inst.stage||'—':'';
+ const total=inst?Number(inst.step_total)||0:0,done=inst?Number(inst.step_done)||0:0;
+ const progress=inst?block(box('正在安装 eSIM',mono(stage),'<div class="band"><div style="width:100%"><div class="row"><span>'+esc(stage)+'</span><span class="spacer"></span>'+mono(done+' / '+total)+'</div>'+bar(total?pct(done,total):0)+'</div></div>'+list([['SM-DP+',mono(inst.smdp)],['ICCID',mono(inst.iccid)]]))):'';
+ return progress+
+  block(box('eUICC',state,list([['EID',mono(e.eid||'—')],['当前激活',mono(e.active_iccid||'—')]],[['配置文件',mono(profiles.length+' 个')],['卡槽',esc(esimSlotLabel(e.slot))]])))+
+  block(box('eSIM 配置',bt('esim-add','添加 eSIM','','primary',busyInstall||!!e.calls),rows?table(['名称','运营商','ICCID','状态','操作'],rows,'mobile'):'<div class="empty">暂无 eSIM 配置</div>'))
+}
 function wifiPage(){
  const w=d.wifi||{},profiles=w.profiles||[];
  const rows=[...profiles].sort((a,b)=>b.Priority-a.Priority).map(x=>'<tr><td>'+esc(x.Name)+'</td><td>'+(x.Active?flag('已连接'):flag('未连接','muted'))+'</td><td data-label="优先级" class="mono">'+x.Priority+'</td><td data-label="自动连接">'+(x.Auto?'开启':'关闭')+'</td><td class="actionCell"><div class="actions">'+bt('edit','编辑',x.ID)+bt('connect','连接',x.ID,'',x.Active)+bt('forget','删除',x.ID,'danger',x.Active)+'</div></td></tr>').join('');
@@ -241,7 +268,7 @@ function render(){
  if(!active||!d)return
  $('#clock').textContent=clock(d.now);$('#uptime').textContent='运行 '+span(d.up);
  document.querySelectorAll('[data-page]').forEach(el=>{el.classList.toggle('selected',el.dataset.page===tab);el.setAttribute('aria-current',el.dataset.page===tab?'page':'false')});
- const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+grid(barkBox(),ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),services:()=>block(svcTable())+grid(telrio(),tsBox())+block(barkBox()),system:systemPage,settings:settingsPage};
+ const parts={overview:()=>metrics()+grid(simBox(),networks())+block(svcTable())+block(tsBox())+grid(barkBox(),ledBox()),wifi:wifiPage,cell:()=>grid(simBox(true),telrio())+block(networks()),esim:esimPage,services:()=>block(svcTable())+grid(telrio(),tsBox())+block(barkBox()),system:systemPage,settings:settingsPage};
  const focused=document.activeElement.closest('#content button');
  const pos=focused?[...document.querySelectorAll('#content button')].indexOf(focused):-1;
  const html=parts[tab]();const root=$('#content');const tmp=document.createElement('div');tmp.innerHTML=html;
@@ -271,7 +298,7 @@ async function refresh(force=false){
 }
 const action=a=>api('action',a);
 async function historyList(){events=(await action({op:'events'})).items||[];render()}
-async function go(name){if(!['overview','wifi','cell','services','system','settings'].includes(name))return;tab=name;window.scrollTo(0,0);if(tab==='system')await historyList();if(tab==='settings')await loadSettings();render();await refresh()}
+async function go(name){if(!['overview','wifi','cell','esim','services','system','settings'].includes(name))return;tab=name;window.scrollTo(0,0);if(tab==='system')await historyList();if(tab==='settings')await loadSettings();render();await refresh()}
 $('#signin').addEventListener('submit',async e=>{
  e.preventDefault();const f=e.target;btypes(f,true);$('#err').textContent=''
  try{await api('login',{user:f.user.value,password:f.password.value});f.password.value='';await refresh(true)}
@@ -312,6 +339,40 @@ $('#editor').addEventListener('submit',async e=>{
   try{await loadSettings()}catch(_){}
   render();setTimeout(()=>refresh(true),800);return;
  }
+ if(String(a.op).startsWith('esim-')){
+  const f=e.target.elements;
+  if(a.op==='esim-preview'){
+   const ac=composeCode(f.smdp.value,f.code.value);
+   if(!ac)throw Error('请输入 SM-DP+ 与激活码');
+   const res=await api('esim',{action:'preview',activation_code:ac},340000);
+   const p=res.preview||{},eid=(d.esim||{}).eid||'';
+   if(!eid)throw Error('EID 无效');
+   if(!p.iccid)throw Error('预览结果无效');
+   selected={op:'esim-install',activation_code:ac,preview:p};
+   modal('安装 eSIM',list([['运营商',esc(p.provider||'—')],['配置文件',esc(p.profile_name||'—')]],[['ICCID',mono(p.iccid)],['EID',mono(eid)]])+'<label>确认码'+(p.confirmation_code_required?'':'（可选）')+'<input name="confirmation_code" autocomplete="off" '+(p.confirmation_code_required?'required':'')+'></label>','安装');
+   return;
+  }
+  if(a.op==='esim-install'){
+   const p=a.preview||{};
+   const payload={action:'install',activation_code:a.activation_code,expected_eid:(d.esim||{}).eid||'',expected_iccid:p.iccid||'',confirmation_code:(f.confirmation_code?.value||'').trim()};
+   const poll=setInterval(async()=>{try{const cur=await api('esim'),i=cur.install;if(i)$('#dialogError').textContent='安装中 · '+(esimStages[i.stage]||i.stage)+' '+i.step_done+' / '+i.step_total}catch(_){}} ,800);
+   try{await api('esim',payload,340000)}finally{clearInterval(poll)}
+   $('#modal').close();$('#fields').replaceChildren();notify('eSIM 安装完成');await refresh(true);return;
+  }
+  if(a.op==='esim-rename'){
+   await api('esim',{action:'rename',iccid:a.iccid,nickname:f.nickname.value},340000);
+   $('#modal').close();$('#fields').replaceChildren();notify('备注已更新');await refresh(true);return;
+  }
+  if(a.op==='esim-switch'){
+   await api('esim',{action:'switch',iccid:a.iccid},340000);
+   $('#modal').close();$('#fields').replaceChildren();notify('已提交切换');await refresh(true);return;
+  }
+  if(a.op==='esim-delete'){
+   await api('esim',{action:'delete',iccid:a.iccid},340000);
+   $('#modal').close();$('#fields').replaceChildren();notify('eSIM 已删除');await refresh(true);return;
+  }
+  return;
+ }
  if(a.op==='password'){
   const f=e.target.elements,current=f.current.value,next=f.next.value,repeat=f.repeat.value;
   if([...next].length<12||[...next].length>128||!next.trim())throw Error('新密码须为 12–128 个字符')
@@ -339,6 +400,8 @@ document.addEventListener('click',async e=>{
  if(op==='reload'){await refresh(true);return}
  if(op==='page')return await go(id)
  if(['settings-bark','settings-bridge','settings-web','settings-system'].includes(op))return await openSettings(op.slice('settings-'.length))
+ if(op==='esim-add'){selected={op:'esim-preview'};modal('添加 eSIM','<label>SM-DP+ 地址<input name="smdp" autocomplete="off" placeholder="smdp.example.com"></label><label>激活码<input name="code" autocomplete="off" placeholder="LPA:1$... 或匹配 ID" required></label>','预览');return}
+ if(['esim-switch','esim-rename','esim-delete'].includes(op)){const p=(d.esim?.profiles||[]).find(x=>x.iccid===id)||{},name=p.name||p.nickname||p.default_name||'—';if(op==='esim-rename'){selected={op:'esim-rename',iccid:id};modal('重命名 eSIM','<label>备注名称<input name="nickname" autocomplete="off" maxlength="64" value="'+esc(p.nickname||'')+'"></label>','保存');return}selected={op,iccid:id};if(op==='esim-switch')modal('切换 eSIM',esc('切换到 '+name+'？线路将重新注册。'),'切换');else modal('删除 eSIM',esc('删除 '+name+'？'),'删除',true);return}
  if(op==='bark-key-del'||op==='bark-key-clear'||op==='bark-key-add'){barkKeyAction(op);return}
  if(op==='events')return await historyList()
  if(['add','edit','nearby'].includes(op))return profileForm(op,id)

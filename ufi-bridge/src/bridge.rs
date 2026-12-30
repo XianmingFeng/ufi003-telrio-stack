@@ -10,6 +10,18 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::state::{events_for, Snapshot};
 
+pub struct CommandRequest {
+    pub name: String,
+    pub action: String,
+    pub value: Value,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CommandReply {
+    pub message: String,
+    pub preview: Option<Value>,
+}
+
 pub enum Internal {
     HubFrame(Value),
     SessionReady(Arc<LaneQueue>),
@@ -22,9 +34,8 @@ pub enum Internal {
     Unsubscribe { conn: u64 },
     StatusRequest { out: mpsc::Sender<String> },
     Command {
-        name: String,
-        action: String,
-        reply: oneshot::Sender<Result<(), String>>,
+        request: CommandRequest,
+        reply: oneshot::Sender<Result<CommandReply, String>>,
     },
 }
 
@@ -39,7 +50,7 @@ pub struct Bridge {
     connected: bool,
     replaced: bool,
     session: Option<Arc<LaneQueue>>,
-    pending: HashMap<u64, oneshot::Sender<Result<(), String>>>,
+    pending: HashMap<u64, oneshot::Sender<Result<CommandReply, String>>>,
     subs: HashMap<u64, Sub>,
     seq: u64,
     next_req: u64,
@@ -73,8 +84,8 @@ impl Bridge {
                 Internal::StatusRequest { out } => {
                     let _ = out.try_send(self.snapshot_line());
                 }
-                Internal::Command { name, action, reply } => {
-                    self.handle_command(&name, &action, reply);
+                Internal::Command { request, reply } => {
+                    self.handle_command(&request, reply);
                 }
             }
         }
@@ -128,10 +139,13 @@ impl Bridge {
             return;
         };
         let ok = frame.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let message = frame.get("message").and_then(Value::as_str).unwrap_or("").trim();
         let result = if ok {
-            Ok(())
+            Ok(CommandReply {
+                message: message.to_string(),
+                preview: frame.get("preview").filter(|value| !value.is_null()).cloned(),
+            })
         } else {
-            let message = frame.get("message").and_then(Value::as_str).unwrap_or("").trim();
             Err(if message.is_empty() {
                 "rejected".to_string()
             } else {
@@ -161,11 +175,17 @@ impl Bridge {
         }
     }
 
-    fn handle_command(&mut self, name: &str, action: &str, reply: oneshot::Sender<Result<(), String>>) {
-        if name != "cell" {
-            let _ = reply.send(Err("unknown_command".into()));
-            return;
+    fn handle_command(&mut self, request: &CommandRequest, reply: oneshot::Sender<Result<CommandReply, String>>) {
+        match request.name.as_str() {
+            "cell" => self.handle_cell(&request.action, reply),
+            "esim" => self.handle_esim(request, reply),
+            _ => {
+                let _ = reply.send(Err("unknown_command".into()));
+            }
         }
+    }
+
+    fn handle_cell(&mut self, action: &str, reply: oneshot::Sender<Result<CommandReply, String>>) {
         let Some(queue) = self.session.clone() else {
             let _ = reply.send(Err("no_hub_session".into()));
             return;
@@ -203,6 +223,38 @@ impl Bridge {
                 return;
             }
         };
+        self.send_command(queue, req_id, command, reply);
+    }
+
+    fn handle_esim(&mut self, request: &CommandRequest, reply: oneshot::Sender<Result<CommandReply, String>>) {
+        let Some(queue) = self.session.clone() else {
+            let _ = reply.send(Err("no_hub_session".into()));
+            return;
+        };
+        let op = match crate::esim::parse_op(&request.value) {
+            Ok(op) => op,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let req_id = self.next_req;
+        self.next_req = self.next_req.wrapping_add(1);
+        let command = ClientToHub::Esim {
+            req_id,
+            device_id: self.target.clone(),
+            op,
+        };
+        self.send_command(queue, req_id, command, reply);
+    }
+
+    fn send_command(
+        &mut self,
+        queue: Arc<LaneQueue>,
+        req_id: u64,
+        command: ClientToHub,
+        reply: oneshot::Sender<Result<CommandReply, String>>,
+    ) {
         if !queue.send(&command) {
             let _ = reply.send(Err("send_failed".into()));
             return;
@@ -271,6 +323,32 @@ mod tests {
 
     fn parse_line(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
+    }
+
+    fn command(name: &str, action: &str, extra: Value) -> CommandRequest {
+        let mut value = extra;
+        value["name"] = json!(name);
+        value["action"] = json!(action);
+        CommandRequest {
+            name: name.into(),
+            action: action.into(),
+            value,
+        }
+    }
+
+    async fn next_control(inbox: &mut telrio_proto::lanes::LaneInbox, queue: &Arc<LaneQueue>) -> Value {
+        let frame = match tokio::time::timeout(Duration::from_secs(1), inbox.next(queue))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Outbound::Frame(frame) => frame,
+            _ => panic!("control frame expected"),
+        };
+        let RawWireFrame::Control(bytes) = RawWireFrame::decode(&frame).unwrap() else {
+            panic!("control wire frame expected");
+        };
+        serde_json::from_slice(&bytes).unwrap()
     }
 
     #[tokio::test]
@@ -349,8 +427,11 @@ mod tests {
 
         let (reply_tx, reply_rx) = oneshot::channel();
         tx.send(Internal::Command {
-            name: "cell".into(),
-            action: "volte".into(),
+            request: CommandRequest {
+                name: "cell".into(),
+                action: "volte".into(),
+                value: json!({"name": "cell", "action": "volte"}),
+            },
             reply: reply_tx,
         })
         .await
@@ -391,8 +472,11 @@ mod tests {
         let task = tokio::spawn(Bridge::new("node-a".into()).run(rx));
         let (reply_tx, reply_rx) = oneshot::channel();
         tx.send(Internal::Command {
-            name: "cell".into(),
-            action: "on".into(),
+            request: CommandRequest {
+                name: "cell".into(),
+                action: "on".into(),
+                value: json!({"name": "cell", "action": "on"}),
+            },
             reply: reply_tx,
         })
         .await
@@ -413,13 +497,169 @@ mod tests {
         tx.send(Internal::SessionReady(Arc::new(queue))).await.unwrap();
         let (reply_tx, reply_rx) = oneshot::channel();
         tx.send(Internal::Command {
-            name: "cell".into(),
-            action: "off".into(),
+            request: CommandRequest {
+                name: "cell".into(),
+                action: "off".into(),
+                value: json!({"name": "cell", "action": "off"}),
+            },
             reply: reply_tx,
         })
         .await
         .unwrap();
         assert_eq!(reply_rx.await.unwrap(), Err("busy".into()));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn esim_preview_maps_to_hub_frame_and_returns_preview() {
+        let (tx, rx) = mpsc::channel(32);
+        let task = tokio::spawn(Bridge::new("node-a".into()).run(rx));
+        let (queue, mut inbox) = LaneQueue::new(LinkTiming::default());
+        let queue = Arc::new(queue);
+        tx.send(Internal::HubFrame(json!({
+            "type": "auth_ok",
+            "devices": [{
+                "device_id": "node-a",
+                "card_slot": {
+                    "state": "euicc",
+                    "eid": "89049032000000000000000000000001",
+                    "active_iccid": "",
+                    "profiles": [],
+                },
+                "active_calls": [],
+            }],
+        })))
+        .await
+        .unwrap();
+        tx.send(Internal::SessionReady(queue.clone())).await.unwrap();
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(Internal::Command {
+            request: command(
+                "esim",
+                "preview",
+                json!({"activation_code": "LPA:1$smdp.example.com$MATCH-1"}),
+            ),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        let sent = next_control(&mut inbox, &queue).await;
+        assert_eq!(sent["type"], "esim");
+        assert_eq!(sent["device_id"], "node-a");
+        assert_eq!(sent["op"]["op"], "preview");
+        assert_eq!(sent["op"]["activation_code"], "LPA:1$smdp.example.com$MATCH-1");
+        let req_id = sent["req_id"].as_u64().unwrap();
+
+        let preview = json!({
+            "provider": "Carrier",
+            "profile_name": "Travel",
+            "iccid": "8986000000000000001",
+            "confirmation_code_required": false,
+        });
+        tx.send(Internal::HubFrame(json!({
+            "type": "cmd_ack",
+            "req_id": req_id,
+            "ok": true,
+            "message": "preview_ready",
+            "preview": preview,
+        })))
+        .await
+        .unwrap();
+        assert_eq!(
+            reply_rx.await.unwrap(),
+            Ok(CommandReply {
+                message: "preview_ready".into(),
+                preview: Some(preview),
+            })
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn esim_requires_session_and_reports_ack_errors() {
+        let (tx, rx) = mpsc::channel(32);
+        let task = tokio::spawn(Bridge::new("node-a".into()).run(rx));
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(Internal::Command {
+            request: command(
+                "esim",
+                "install",
+                json!({
+                    "activation_code": "LPA:1$smdp.example.com$MATCH-1",
+                    "expected_eid": "89049032000000000000000000000001",
+                    "expected_iccid": "8986000000000000001",
+                    "confirmation_code": "1234",
+                }),
+            ),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply_rx.await.unwrap(), Err("no_hub_session".into()));
+
+        let (queue, mut inbox) = LaneQueue::new(LinkTiming::default());
+        let queue = Arc::new(queue);
+        tx.send(Internal::HubFrame(json!({
+            "type": "auth_ok",
+            "devices": [{"device_id": "node-a", "card_slot": {"state": "euicc", "eid": "e", "active_iccid": "", "profiles": []}, "active_calls": []}],
+        })))
+        .await
+        .unwrap();
+        tx.send(Internal::SessionReady(queue.clone())).await.unwrap();
+
+        // Install forwards the full operation; hub-side errors come back as error strings.
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(Internal::Command {
+            request: command(
+                "esim",
+                "install",
+                json!({
+                    "activation_code": "LPA:1$smdp.example.com$MATCH-1",
+                    "expected_eid": "89049032000000000000000000000001",
+                    "expected_iccid": "8986000000000000001",
+                    "confirmation_code": " 1234 ",
+                }),
+            ),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        let sent = next_control(&mut inbox, &queue).await;
+        assert_eq!(sent["type"], "esim");
+        assert_eq!(sent["op"]["op"], "install");
+        assert_eq!(sent["op"]["expected_eid"], "89049032000000000000000000000001");
+        assert_eq!(sent["op"]["expected_iccid"], "8986000000000000001");
+        assert_eq!(sent["op"]["confirmation_code"], "1234");
+        let req_id = sent["req_id"].as_u64().unwrap();
+        tx.send(Internal::HubFrame(json!({
+            "type": "cmd_ack",
+            "req_id": req_id,
+            "ok": false,
+            "message": "not_euicc",
+        })))
+        .await
+        .unwrap();
+        assert_eq!(reply_rx.await.unwrap(), Err("not_euicc".into()));
+
+        // Validation failures are rejected locally without sending anything to the hub.
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(Internal::Command {
+            request: command("esim", "preview", json!({"activation_code": "bad"})),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply_rx.await.unwrap(), Err("invalid_activation_code".into()));
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(Internal::Command {
+            request: command("other", "x", json!({})),
+            reply: reply_tx,
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply_rx.await.unwrap(), Err("unknown_command".into()));
         task.abort();
     }
 }

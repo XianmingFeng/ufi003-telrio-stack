@@ -1,0 +1,68 @@
+--- a/crates/telrio-hub/src/hub.rs
++++ b/crates/telrio-hub/src/hub.rs
+@@ -1396,18 +1396,24 @@
+         sink: Arc<PeerSink>,
+     ) -> Option<u64> {
+         let slot = platform.slot();
++        // CLI clients are infrastructure (ufi-bridge): one per local node. They all share the
++        // single Cli slot and may stay connected concurrently; only a reconnect with the same
++        // client_id replaces the earlier session.
++        let shared = slot == ClientSlot::Cli;
+         let (session_id, fallback_apns_calls) = {
+             let mut inner = self.inner.lock().await;
+ 
+-            if let Some(owner) = inner.store.slot_owner(slot).filter(|owner| owner.client_id != client_id) {
+-                if !manual {
+-                    sink.kick_client(owner.client_name.clone());
+-                    return None;
+-                }
+-                let old_id = owner.client_id.clone();
+-                stored(inner.store.remove_push(&old_id));
+-                if let Some((leased_sid, _)) = inner.client_call_leases.remove(&old_id) {
+-                    Self::release_client_session(&mut inner, leased_sid, false);
++            if !shared {
++                if let Some(owner) = inner.store.slot_owner(slot).filter(|owner| owner.client_id != client_id) {
++                    if !manual {
++                        sink.kick_client(owner.client_name.clone());
++                        return None;
++                    }
++                    let old_id = owner.client_id.clone();
++                    stored(inner.store.remove_push(&old_id));
++                    if let Some((leased_sid, _)) = inner.client_call_leases.remove(&old_id) {
++                        Self::release_client_session(&mut inner, leased_sid, false);
++                    }
+                 }
+             }
+ 
+@@ -1421,7 +1427,7 @@
+                 .filter_map(|c| {
+                     if c.client_id == client_id {
+                         Some((c.session_id, true))
+-                    } else if c.slot == slot {
++                    } else if c.slot == slot && !shared {
+                         Some((c.session_id, false))
+                     } else {
+                         None
+@@ -1482,13 +1488,15 @@
+                 }
+             }
+ 
+-            stored(inner.store.set_slot_owner(
+-                slot,
+-                SlotOwner {
+-                    client_id: client_id.to_string(),
+-                    client_name: client_name.to_string(),
+-                },
+-            ));
++            if !shared {
++                stored(inner.store.set_slot_owner(
++                    slot,
++                    SlotOwner {
++                        client_id: client_id.to_string(),
++                        client_name: client_name.to_string(),
++                    },
++                ));
++            }
+ 
+             let mut devices: Vec<DeviceStatus> = inner.devices.values().cloned().collect();
+             devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));

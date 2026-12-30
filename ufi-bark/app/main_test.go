@@ -437,3 +437,54 @@ func TestRunnerPartialLine(t *testing.T) {
 		t.Fatalf("completed line: res=%+v err=%v calls=%d", res, err, fake.count())
 	}
 }
+
+func TestBridgeRecordsFilteredByDeviceID(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DeviceID = "node-a"
+	if err := os.WriteFile(cfg.SMSFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakePusher{}
+	r, err := NewRunner(cfg, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := sms("900_1", "in", "+10000000001", "其他节点", 900)
+	other.DeviceID = "node-b"
+	own := sms("900_2", "in", "+10000000001", "本节点", 901)
+	own.DeviceID = "node-a"
+	legacy := sms("900_3", "in", "+10000000001", "无设备标识", 902)
+	res, err := r.StepBridge(context.Background(), []SmsRecord{other, own, legacy}, time.Unix(9010, 0))
+	if err != nil || res.Queued != 2 || res.Sent != 2 || fake.count() != 2 {
+		t.Fatalf("filtered bridge batch: res=%+v err=%v calls=%d", res, err, fake.count())
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, call := range fake.calls {
+		if call.Body == "其他节点" {
+			t.Fatal("record from another device was pushed")
+		}
+	}
+}
+
+func TestDeviceIDDefaultsToHostname(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"device_key":"k"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := os.Hostname(); strings.TrimSpace(h) != "" && cfg.DeviceID != strings.TrimSpace(h) {
+		t.Fatalf("device id %q, want hostname %q", cfg.DeviceID, strings.TrimSpace(h))
+	}
+	if err := os.WriteFile(path, []byte(`{"device_key":"k","device_id":" ufi004 "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil || cfg.DeviceID != "ufi004" {
+		t.Fatalf("configured device id: %+v err=%v", cfg, err)
+	}
+}

@@ -2,18 +2,18 @@
 
 把 UFI003_MB_V02（MSM8916 4G 随身 WiFi 棒子）改造成长期在线的 Telrio VoLTE 节点时写的一套配套组件：Go 管理面板、Rust Hub 事件桥、Rust 状态灯服务、Bark 短信推送、Tailscale 看门狗，以及 Telrio Node 冷启动修复补丁。
 
-目标环境：Debian 13.1 ARM64（Linux `6.12.49-msm8916-g93a71ee9468d`）、Telrio v0.1.3、Tailscale 1.106.6，设备主机名示例为 `example-node`（按实际环境替换）。
+目标环境：Debian 13.1 ARM64（Linux `6.12.49-msm8916-g93a71ee9468d`）、Telrio v0.1.4、Tailscale 1.106.6，设备主机名示例为 `example-node`（按实际环境替换）。
 
 ## 组成
 
 | 目录 | 语言 | 作用 |
 |---|---|---|
-| [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、服务控制、改密；线路控制命令经 `ufi-bridge` 发送。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
-| [`ufi-bridge/`](ufi-bridge/) | Rust | Telrio Hub 本地桥：唯一占用 CLI 登录位的进程，连接 Hub 并通过 Unix 套接字按主题分发快照、设备/通话/短信事件，同时代理 `on`/`off`/`volte`/`vowifi` 线路命令 |
+| [`ufi-web/`](ufi-web/) | Go | 单文件管理面板：状态总览、Wi-Fi 管理、蜂窝线路与 VoLTE/VoWiFi 切换、eSIM 管理（eUICC 配置列表、激活码预览/安装、切换/重命名/删除与安装进度）、服务控制、改密；线路控制与 eSIM 命令经 `ufi-bridge` 发送。静态资源嵌入二进制；含 `ufi-guard` nftables 规则和 systemd unit |
+| [`ufi-bridge/`](ufi-bridge/) | Rust | Telrio Hub 本地桥：唯一占用 CLI 登录位的进程，连接 Hub 并通过 Unix 套接字按主题分发快照、设备/通话/短信事件，同时代理 `on`/`off`/`volte`/`vowifi` 线路命令与 eSIM `preview`/`install`/`switch`/`rename`/`delete` 操作 |
 | [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；订阅 `ufi-bridge` 的脱敏事件，不直接连 Hub，不读写短信正文 |
 | [`tailscale-watchdog/`](tailscale-watchdog/) | shell + systemd | 每分钟检查 `tailscale status`，连续 3 次异常且距上次重启超过 10 分钟时重启 `tailscaled`；Wi-Fi 断开或需要人工登录的状态不触发重启 |
 | [`ufi-bark/`](ufi-bark/) | Go | 独立短信 Bark 推送：订阅 `ufi-bridge` 的短信事件并即时推送，保留 `sms.jsonl` 定时扫描补漏；带持久化去重、待发队列与退避重试 |
-| [`patches/`](patches/) | diff | Telrio Node v0.1.3 `probe_radio()` 补丁：冷启动基带上报 `CFUN=4` / QMI DMS mode 1 时自动打开无线电并保留 VoLTE 偏好 |
+| [`patches/`](patches/) | diff + sh | Telrio 补丁集与构建脚本：`telrio-node-probe-radio.patch`（v0.1.3/v0.1.4 冷启动 `CFUN=4` 自动开无线电并保留 VoLTE 偏好）、`telrio-hub-multi-cli.patch`（单 Hub 多节点时允许多个 Cli 桥接器同时在线）；`build-telrio.sh` 自动下载新版本源码、打全部补丁并交叉编译 |
 
 各组件目录下的 README 说明了构建、配置与部署方式。
 
@@ -27,6 +27,7 @@
 - 状态读取用 stale-while-revalidate 缓存（服务 10 s、Wi-Fi 20 s、信号 60 s），冷请求立即返回旧值并带 `stale:true`；静态资源预压缩 gzip + ETag/304，版本化 URL 长缓存。
 - 系统服务表包含 `ufi-bridge`、`ufi-led`、`ufi-bark` 等组件，支持状态/内存/运行时长展示与重启；总览与服务页显示短信 Bark 推送卡片（Key 是否配置、通知设备数、待发队列、服务器/分组，不返回 Key 内容）。
 - “设置”页集中管理各项配置：短信 Bark 推送（服务器、分组、级别、标题、铃声、轮询/重试/队列参数；已添加 Key 以首尾保留、中间打码形式列出，可逐项勾选删除或追加新 Key，接口不返回完整 Key）、事件桥（客户端显示名、重连间隔，其余只读展示）、管理台 / Tailscale（Serve 域名、登录主机名）、系统时间（时区下拉选择、NTP）；同时展示指示灯夜间模式与系统固定配置；保存后自动重启对应服务。
+- “eSIM”页（需 Telrio v0.1.4）：显示 eUICC 的 EID、当前激活配置与配置文件列表，支持添加 eSIM（SM-DP+ 地址 / 完整 `LPA:1$…` 激活码 / 可选确认码，先预览再安装并轮询写入进度）、切换、重命名与删除；接口 `GET/POST /api/esim` 从 `ufi-bridge` 快照读取状态并经其 `esim` 命令转发到 Hub 的 `ClientToHub::Esim`。非 eUICC 卡槽仅显示卡槽状态。
 - 不提供拨号、短信、普通蜂窝上网功能；面板只暴露明确、有限的操作。
 
 构建与测试：
@@ -48,8 +49,8 @@ sh build.sh          # 生成 ../ufi-web 和 ../WEB.SHA
 
 ### ufi-bridge
 
-- 唯一以 `ClientPlatform::Cli` 连接 Telrio Hub 的本机进程，默认 `client_id` 为 `<target>-local-led-v1`（`<target>` 默认取主机名，可用 `UFI_NODE_ID` 覆盖），沿用原 `ufi-led` 的 CLI 槽位身份。
-- 在 `/run/ufi-bridge/hub.sock`（0700 目录、0600 套接字）提供 NDJSON 协议：`subscribe` 订阅主题（`state`、`sms`、`sms_notice`、`calls`、`call_notice`）、`status` 查询当前快照、`command` 发送 `cell`（`on`/`off`/`volte`/`vowifi`）线路命令并回传 `CmdAck` 结果。
+- 唯一以 `ClientPlatform::Cli` 连接 Telrio Hub 的本机进程，默认 `client_id` 为 `<target>-local-led-v1`（`<target>` 默认取主机名，可用 `UFI_NODE_ID` 覆盖），沿用原 `ufi-led` 的 CLI 槽位身份。单 Hub 多节点时，各节点棒子的桥接器通过 `hub_addr` 连到同一个 Hub，需 Hub 端应用 `patches/telrio-hub-multi-cli.patch`。
+- 在 `/run/ufi-bridge/hub.sock`（0700 目录、0600 套接字）提供 NDJSON 协议：`subscribe` 订阅主题（`state`、`sms`、`sms_notice`、`calls`、`call_notice`）、`status` 查询当前快照、`command` 发送 `cell`（`on`/`off`/`volte`/`vowifi`）线路命令与 `esim`（`preview`/`install`/`switch`/`rename`/`delete`）eSIM 命令，并回传 `CmdAck` 的 `message` 与 `preview`。
 - 维护 `auth_ok` / `device_updated` / `hub_updated` 状态快照，新订阅者先收到快照再收实时事件；Hub 断开时广播 `status.connected=false`，被手动接管 CLI 槽位时标记 `replaced=true` 并停止重连。
 - 事件只做实时的主题分发，不保存历史；短信持久记录仍以 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 为准。
 - 可选配置文件 `/etc/ufi-bridge/config.json`（支持 `hub_addr`、`hub_env`、`socket`、`target`、`client_id`、`client_name`、`reconnect_secs`）；优先级为环境变量 > 配置文件 > 默认值。管理台“设置”页写入 `client_name` 与 `reconnect_secs` 并重启服务。
@@ -66,7 +67,7 @@ sh build.sh      # 生成 ./ufi-bridge 与 ./BRIDGE.SHA（aarch64-unknown-linux-
 
 ### ufi-led
 
-- 裁剪后的 Cargo 工作区，包含 `ufi-led` 与上游依赖 crate（`telrio-proto`、`telrio-amr-wb`，来自 Telrio v0.1.3，Apache-2.0）；`ufi-led` 自身只依赖 tokio/serde，`telrio-proto` 供 `ufi-bridge` 通过路径引用。
+- 裁剪后的 Cargo 工作区，包含 `ufi-led` 与上游依赖 crate（`telrio-proto` 来自 Telrio v0.1.4、`telrio-amr-wb` 来自 Telrio v0.1.3，Apache-2.0）；`ufi-led` 自身只依赖 tokio/serde，`telrio-proto` 供 `ufi-bridge` 通过路径引用。
 - 状态机、灯效、夜间模式、短信三闪、来电交替、通话快闪与桥接器订阅/重连都在 `ufi-led/ufi-led/src/main.rs`；只订阅 `state`、`sms_notice`、`call_notice` 三个脱敏主题，不再直接连接 Hub，也不再提供 `control.sock`。
 - 运行文件：`/run/ufi-led/status`、`/run/ufi-led/live.json`；夜间标志 `/etc/ufi-led/dark`。
 
@@ -83,7 +84,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 
 ### ufi-bark
 
-- 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。
+- 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。单 Hub 多节点时用 `device_id`（默认主机名）只处理本机设备的桥接短信事件。
 - 订阅 `ufi-bridge` 的 `sms` 主题即时接收 `sms_appended`，只处理 `direction == "in"`；同时按 `poll_ms` 扫描 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 作为桥接器断开、重启或事件遗漏时的补漏，两条路径共用持久化 `seen` 去重（按 `remote_id`），首次启动跳过已有历史。
 - 推送失败进入持久化待发队列（`/var/lib/ufi-bark/state.json`），按 2/4/8/16/32/60 秒退避重试；节点重写日志时自动重读并避免重复。
 - 配置 `/etc/ufi-bark/config.json`：`server`、`device_key` 或 `device_keys`、`group`、`level`、`sound`、`title`、`bridge_socket` 等，模板见 [`ufi-bark/deploy/config.example.json`](ufi-bark/deploy/config.example.json)。
@@ -112,9 +113,9 @@ sh /root/ts-watchdog-stage/install.sh
 
 ### patches/telrio-node-probe-radio.patch
 
-针对 Telrio v0.1.3 `crates/telrio-node/src/ims/sim.rs` 的 `probe_radio()`。当持久化 `flight_mode=false` 时，把冷启动基带上报的 `Radio::Off`（CFUN=0）和 `Radio::Flight`（CFUN=4 / QMI DMS mode 1）都恢复为 `Radio::On`；用户主动选择的飞行模式（`asked=true`）和运行时 `watch()` 两次确认逻辑不变。
+针对 Telrio v0.1.3 / v0.1.4 `crates/telrio-node/src/ims/sim.rs` 的 `probe_radio()`（v0.1.4 上游仍未包含冷启动 `CFUN=4` 恢复）。当持久化 `flight_mode=false` 时，把冷启动基带上报的 `Radio::Off`（CFUN=0）和 `Radio::Flight`（CFUN=4 / QMI DMS mode 1）都恢复为 `Radio::On`；用户主动选择的飞行模式（`asked=true`）和运行时 `watch()` 两次确认逻辑不变。
 
-在 Telrio v0.1.3 源码树中应用：
+在 Telrio v0.1.3 或 v0.1.4 源码树中应用：
 
 ```sh
 patch -p1 < /path/to/ufi003-telrio-stack/patches/telrio-node-probe-radio.patch
@@ -136,11 +137,11 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 
 ## 许可
 
-本项目以 [Apache License 2.0](LICENSE) 发布，版权归 ufi003-telrio-stack contributors（2026）。`ufi-bridge` 与 `ufi-led` 所在的 Rust 工作区使用 Telrio v0.1.3 的 `telrio-proto` 与 `telrio-amr-wb`（Apache-2.0），相关版权与第三方声明见 [`NOTICE`](NOTICE)、[`ufi-led/LICENSE`](ufi-led/LICENSE)、[`ufi-led/crates/telrio-amr-wb/NOTICE`](ufi-led/crates/telrio-amr-wb/NOTICE)。选择 Apache-2.0 是因为它与上游 Telrio 的许可证一致，包含明确的专利授权，并与补丁分发方式兼容。
+本项目以 [Apache License 2.0](LICENSE) 发布，版权归 ufi003-telrio-stack contributors（2026）。`ufi-bridge` 与 `ufi-led` 所在的 Rust 工作区使用 Telrio v0.1.4 的 `telrio-proto` 与 Telrio v0.1.3 的 `telrio-amr-wb`（Apache-2.0），相关版权与第三方声明见 [`NOTICE`](NOTICE)、[`ufi-led/LICENSE`](ufi-led/LICENSE)、[`ufi-led/crates/telrio-amr-wb/NOTICE`](ufi-led/crates/telrio-amr-wb/NOTICE)。选择 Apache-2.0 是因为它与上游 Telrio 的许可证一致，包含明确的专利授权，并与补丁分发方式兼容。
 
 ## 上游与致谢
 
-- Telrio：<https://github.com/xinvexo/telrio>（v0.1.3）
+- Telrio：<https://github.com/xinvexo/telrio>（v0.1.4）
 - KyonLi ufi003-debian：<https://github.com/KyonLi/ufi003-debian>（13.1-14）
 - OpenStick：<https://github.com/OpenStick/OpenStick>（v1）
 - bkerler/edl：<https://github.com/bkerler/edl>（3.62）

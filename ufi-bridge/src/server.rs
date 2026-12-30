@@ -17,11 +17,12 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-use crate::bridge::Internal;
+use crate::bridge::{CommandReply, CommandRequest, Internal};
 
 const MAX_LOCAL_LINE: usize = 1 << 20;
 const SUB_QUEUE: usize = 256;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(130);
+const ESIM_COMMAND_TIMEOUT: Duration = Duration::from_secs(320);
 
 pub async fn serve(path: String, actor: mpsc::Sender<Internal>) -> std::io::Result<()> {
     if let Some(parent) = Path::new(&path).parent() {
@@ -173,11 +174,16 @@ async fn handle_command_request(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let timeout = command_timeout(&name);
+    let command = CommandRequest {
+        name,
+        action,
+        value: request.clone(),
+    };
     let (reply_tx, reply_rx) = oneshot::channel();
     if actor
         .send(Internal::Command {
-            name,
-            action,
+            request: command,
             reply: reply_tx,
         })
         .await
@@ -187,19 +193,38 @@ async fn handle_command_request(
     }
     let tx = out_tx.clone();
     tokio::spawn(async move {
-        let outcome = match tokio::time::timeout(COMMAND_TIMEOUT, reply_rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
+        let outcome = match tokio::time::timeout(timeout, reply_rx).await {
+            Ok(Ok(Ok(reply))) => Ok(reply),
             Ok(Ok(Err(error))) => Err(error),
             Ok(Err(_)) => Err("bridge_gone".to_string()),
             Err(_) => Err("timeout".to_string()),
         };
         let line = match outcome {
-            Ok(()) => json!({"v": 1, "type": "result", "id": id, "ok": true}),
+            Ok(reply) => result_line(id, reply),
             Err(error) => json!({"v": 1, "type": "result", "id": id, "ok": false, "error": error}),
         };
         let _ = tx.send(line.to_string()).await;
     });
     true
+}
+
+fn result_line(id: Option<u64>, reply: CommandReply) -> Value {
+    let mut line = json!({"v": 1, "type": "result", "id": id, "ok": true});
+    if !reply.message.is_empty() {
+        line["message"] = json!(reply.message);
+    }
+    if let Some(preview) = reply.preview {
+        line["preview"] = preview;
+    }
+    line
+}
+
+fn command_timeout(name: &str) -> Duration {
+    if name == "esim" {
+        ESIM_COMMAND_TIMEOUT
+    } else {
+        COMMAND_TIMEOUT
+    }
 }
 
 async fn send_error(out_tx: &mpsc::Sender<String>, error: &str) -> Result<(), ()> {
@@ -233,6 +258,33 @@ mod tests {
         assert_eq!(topics.len(), 2);
         assert!(topics.contains("state"));
         assert!(topics.contains("sms_notice"));
+    }
+
+    #[test]
+    fn result_line_carries_message_and_preview() {
+        let line = result_line(
+            Some(3),
+            CommandReply {
+                message: "preview_ready".into(),
+                preview: Some(json!({"iccid": "8986", "provider": "Carrier"})),
+            },
+        );
+        assert_eq!(line["type"], "result");
+        assert_eq!(line["id"], 3);
+        assert_eq!(line["ok"], true);
+        assert_eq!(line["message"], "preview_ready");
+        assert_eq!(line["preview"]["iccid"], "8986");
+        let empty = result_line(
+            None,
+            CommandReply {
+                message: String::new(),
+                preview: None,
+            },
+        );
+        assert!(empty.get("message").is_none());
+        assert!(empty.get("preview").is_none());
+        assert_eq!(command_timeout("esim"), ESIM_COMMAND_TIMEOUT);
+        assert_eq!(command_timeout("cell"), COMMAND_TIMEOUT);
     }
 
     fn parse(line: &str) -> Value {
