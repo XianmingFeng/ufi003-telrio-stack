@@ -1,5 +1,6 @@
 mod bridge;
 mod config;
+mod esim;
 mod server;
 mod session;
 mod state;
@@ -46,6 +47,7 @@ fn checks() {
     check_config();
     check_events();
     check_snapshot();
+    check_esim();
 }
 
 fn check_config() {
@@ -109,4 +111,27 @@ fn check_snapshot() {
     }));
     assert_eq!(snapshot.target_card_iccid("node-a").as_deref(), Some("8986001"));
     assert!(snapshot.target_busy("node-a"));
+}
+
+fn check_esim() {
+    let preview = json!({
+        "action": "preview",
+        "activation_code": "LPA:1$smdp.example.com$MATCH-1",
+    });
+    assert!(matches!(
+        esim::parse_op(&preview),
+        Ok(telrio_proto::EsimOp::Preview { .. })
+    ));
+    assert_eq!(
+        esim::parse_op(&json!({"action": "preview", "activation_code": "bad"})),
+        Err("invalid_activation_code".to_string())
+    );
+    assert_eq!(
+        esim::parse_op(&json!({"action": "switch", "iccid": ""})),
+        Err("invalid_iccid".to_string())
+    );
+    assert_eq!(
+        esim::parse_op(&json!({"action": "rename", "iccid": "8986001", "nickname": "卡".repeat(22)})),
+        Err("esim_nickname_too_long".to_string())
+    );
 }

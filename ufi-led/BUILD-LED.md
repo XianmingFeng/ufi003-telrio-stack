@@ -1,6 +1,6 @@
 # UFI003 LED
 
-此包用于重建已安装的状态灯程序。`ufi-led` 只负责 LED 状态机与灯效，通过本地 `ufi-bridge` 套接字（默认 `/run/ufi-bridge/hub.sock`）订阅 `state`、`sms_notice`、`call_notice` 主题，不再直接连接 Telrio Hub，也不再处理线路控制命令。`telrio-proto` 与 `telrio-amr-wb` 来自 Telrio v0.1.3，保留其许可证；上游为 https://github.com/xinvexo/telrio/tree/v0.1.3 。工具链为 Rust 1.100.1，运行目标为 Debian ARM64 Linux。配置中不含任何客户端令牌。
+此包用于重建已安装的状态灯程序。`ufi-led` 只负责 LED 状态机与灯效，通过本地 `ufi-bridge` 套接字（默认 `/run/ufi-bridge/hub.sock`）订阅 `state`、`sms_notice`、`call_notice` 主题，不再直接连接 Telrio Hub，也不再处理线路控制命令。`telrio-proto` 来自 Telrio v0.1.4、`telrio-amr-wb` 来自 Telrio v0.1.3，保留其许可证；上游为 https://github.com/xinvexo/telrio 。工具链为 Rust 1.100.1，运行目标为 Debian ARM64 Linux。配置中不含任何客户端令牌。
 
 在包含 Cargo.toml 的目录执行以下命令。
 

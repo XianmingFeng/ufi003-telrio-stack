@@ -13,7 +13,7 @@
 ufi-led/
 ├── Cargo.toml / Cargo.lock      # ufi-led 及其依赖；telrio-proto 供 ufi-bridge 路径引用
 ├── ufi-led/src/main.rs          # 状态灯实现（状态机、灯效、桥接器订阅）
-├── crates/telrio-proto/         # 来自 Telrio v0.1.3（Apache-2.0），ufi-bridge 使用
+├── crates/telrio-proto/         # 来自 Telrio v0.1.4（Apache-2.0），ufi-bridge 使用
 ├── crates/telrio-amr-wb/        # 来自 Telrio v0.1.3（Apache-2.0，含 NOTICE）
 ├── ufi-led.service              # systemd 服务（只允许写 LED 与 /run/ufi-led）
 ├── ufi-ledctl                   # status|on|off|demo

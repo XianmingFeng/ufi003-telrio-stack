@@ -26,8 +26,9 @@ sh build.sh
 - Tailscale Serve 信任：`/etc/ufi-web/serve-name` 写入完整 MagicDNS 域名（不带结尾点），Serve 以 `127.0.0.1` 反代到 8180 时通过 Host 校验；
 - Tailscale 登录主机名：可选配置 `/etc/ufi-web/tailnet-hostname`，写入期望的 Tailnet 主机名；未配置时 `tailscale up` 不传 `--hostname`；
 - 可选环境变量：`TARGET_HOST` 指定安装脚本期望的主机名（示例默认 `example-node`）；`PANEL_USB_IP`、`PANEL_FAILSAFE_IP` 在首次签发证书时追加 USB 网卡/应急热点的 SAN 地址；
-- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/etc/ufi-web/cell-pref`（蜂窝关闭时保存的接入偏好，重新开启后恢复 VoLTE/VoWiFi）、`/run/ufi-bridge/hub.sock`（线路控制命令）、`/etc/ufi-bark/config.json` 与 `/var/lib/ufi-bark/state.json`（状态卡片与设置页读写 Bark 配置/待发队列，不返回 Key）、NetworkManager keyfile、systemd（含 `ufi-bridge`、`ufi-bark` 服务状态与重启）、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
+- 状态来源：`/run/ufi-led/live.json`、`/run/ufi-led/status`、`/etc/ufi-web/cell-pref`（蜂窝关闭时保存的接入偏好，重新开启后恢复 VoLTE/VoWiFi）、`/run/ufi-bridge/hub.sock`（线路控制命令、eSIM 状态与命令）、`/etc/ufi-bark/config.json` 与 `/var/lib/ufi-bark/state.json`（状态卡片与设置页读写 Bark 配置/待发队列，不返回 Key）、NetworkManager keyfile、systemd（含 `ufi-bridge`、`ufi-bark` 服务状态与重启）、`nft list table inet ufi_guard`，以及只读 AT 口 `/dev/wwan0at1`（不占用 Telrio 的 `wwan0at0`/`wwan0qmi0`）。
 - 蜂窝线路：`cell` 动作在蜂窝关闭时只保存接入偏好到 `/etc/ufi-web/cell-pref`，重新开启蜂窝后先 `SetFlightMode(false)` 再按保存的偏好发送 `SetLineMode`（Telrio Node 自身在关闭无线电时会清除 VoLTE 偏好）；关闭蜂窝前也会记录当前接入偏好。
+- eSIM 页：`GET /api/esim` 从 `ufi-bridge` 快照读取本机设备的 `card_slot`（`euicc` 时含 `eid`、`active_iccid`、`profiles`）与 `esim_install` 进度并归一化输出（同时并入 `/api/status` 的 `esim` 字段）；`POST /api/esim` 支持 `preview`（`smdp` + `activation_code` 或完整 `LPA:1$…`）、`install`（`activation_code`、`expected_eid`、`expected_iccid`、可选 `confirmation_code`）、`switch`、`rename`、`delete`，通过桥接器 `name=esim` 命令转发到 Hub，最长等待 340 秒（HTTP 写超时同步放宽）；非 eUICC 卡槽仅显示卡槽状态；
 - 设置页：`GET/POST /api/settings` 分 `bark`、`bridge`、`web`、`system` 四类保存：Bark 配置写 `/etc/ufi-bark/config.json`（0600，重启 `ufi-bark`）；`bark.key_items` 只返回每项 Key 的 `id`（哈希前缀）与 `masked`（首 4 位 + 8 个圆点 + 末 4 位），POST 用 `add_keys` 追加、`remove_keys` 按 id 逐项删除、`clear_keys` 清空全部，绝不返回完整 Key；事件桥写 `/etc/ufi-bridge/config.json` 的 `client_name` / `reconnect_secs`（重启 `ufi-bridge`）；管理台写 `/etc/ufi-web/serve-name` 与 `tailnet-hostname`（Serve 域名即时生效）；系统时间通过 `timedatectl` 设置时区与 NTP（时区列表来自 `timedatectl list-timezones`）。指示灯夜间模式复用现有 `led` 操作。
 
 状态接口使用后台刷新的 stale-while-revalidate 缓存（服务 10 秒、Wi-Fi 20 秒、信号 60 秒）；缓存过期时 `/api/status` 立即返回旧值并带 `stale:true`，页面约 0.5 秒后补拉。静态资源在启动时预压缩 gzip 并计算 ETag；`index.html` 引用带内容版本号的 `/ui.js?v=…` 与 `/ui.css?v=…`，匹配版本号的请求返回 `immutable` 长缓存；其余 API 响应 `Cache-Control: no-store`。manifest 只引用 180 与 192 像素图标。
@@ -38,6 +39,7 @@ sh build.sh
 - 响应头包含 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`；
 - 管理登录按 IP 计数，6 次失败后节流；PBKDF2 在全局锁外执行并由单令牌信号量串行化；
 - Bark 状态与设置接口只返回是否已配置、设备数量、脱敏后的 Key 条目（`id` + `masked`）、待发队列、服务器与分组，绝不返回 `device_key` / `device_keys`；设置写入包含 URL、枚举、数值范围、主机名/域名与时区校验；
+- eSIM 接口请求体上限 8 KB，激活码 / 确认码 / 备注由 `ufi-bridge` 按 `telrio-proto` 规则校验后经本机 Unix 套接字转发，不接触 Hub 令牌；
 - `ufi-web.service` 的 `ReadWritePaths` 仅额外开放 `/etc/ufi-web`、`/etc/ufi-bark` 与可选的 `/etc/ufi-bridge`（由 `ufi-bridge` 安装脚本创建 0700 目录）；
 - 局域网 8443 使用自签证书，证书指纹在部署输出中打印，核对后再登录；不要把 8180/8443 转发到公网。
 

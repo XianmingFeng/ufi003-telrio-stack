@@ -22,7 +22,9 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --release --locked -p telrio-node --bin telrio-node --target aarch64-unknown-linux-musl
 ```
 
-Verified on 2026-12-24: 92 lib tests pass; ARM64 musl binary is 4,110,456 bytes, SHA-256 `523fb8201e7273c1f9077979d43585a9eabb984e3baeff182c648296d9bd548e` (upstream v0.1.3 binary is 4,104,848 bytes, `647ad3eb…e041c`).
+Verified on 2026-12-24 against v0.1.3: 92 lib tests pass; ARM64 musl binary is 4,110,456 bytes, SHA-256 `523fb8201e7273c1f9077979d43585a9eabb984e3baeff182c648296d9bd548e` (upstream v0.1.3 binary is 4,104,848 bytes, `647ad3eb…e041c`).
+
+Also applies cleanly to v0.1.4 (verified 2026-12-30): 99 lib tests pass; the v0.1.4 ARM64 musl binary built from the patched tree is 4,425,376 bytes, SHA-256 `6ffd78045db2acad11f3589274d50364d2e86784bc34c3609ed31fba4235884a` (upstream v0.1.4 is 4,418,992 bytes, `99ea5ee03aa79a7a573e6e2701e34fb30b6555ffcd8f1be1ce11164f9db6084f`).
 
 ## Deployment and rollback
 
