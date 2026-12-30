@@ -17,6 +17,7 @@ import (
 )
 
 type SmsRecord struct {
+	DeviceID     string `json:"device_id"`
 	RemoteID     string `json:"remote_id"`
 	LineICCID    string `json:"line_iccid"`
 	LineNumber   string `json:"line_number"`
@@ -372,6 +373,9 @@ func (r *Runner) HandleBridge(records []SmsRecord, now int64) (int, error) {
 	}
 	fresh := make([]SmsRecord, 0, len(records))
 	for _, rec := range records {
+		if r.cfg.DeviceID != "" && rec.DeviceID != "" && rec.DeviceID != r.cfg.DeviceID {
+			continue
+		}
 		if !r.markSeen(recordKey(rec)) {
 			continue
 		}

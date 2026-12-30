@@ -31,6 +31,7 @@ type Config struct {
 	SMSFile       string   `json:"sms_file"`
 	StateFile     string   `json:"state_file"`
 	BridgeSocket  string   `json:"bridge_socket"`
+	DeviceID      string   `json:"device_id"`
 	PollMS        int      `json:"poll_ms"`
 	TimeoutSec    int      `json:"timeout_sec"`
 	RetryMaxSec   int      `json:"retry_max_sec"`
@@ -47,6 +48,7 @@ func DefaultConfig() Config {
 		SMSFile:       defaultSMSFile,
 		StateFile:     defaultStateFile,
 		BridgeSocket:  defaultBridgeSocket,
+		DeviceID:      hostname(),
 		PollMS:        1000,
 		TimeoutSec:    10,
 		RetryMaxSec:   60,
@@ -81,6 +83,10 @@ func (c *Config) normalize() {
 	c.SMSFile = strings.TrimSpace(c.SMSFile)
 	c.StateFile = strings.TrimSpace(c.StateFile)
 	c.BridgeSocket = strings.TrimSpace(c.BridgeSocket)
+	c.DeviceID = strings.TrimSpace(c.DeviceID)
+	if c.DeviceID == "" {
+		c.DeviceID = hostname()
+	}
 	keys := make([]string, 0, len(c.DeviceKeys)+1)
 	for _, k := range c.DeviceKeys {
 		if k = strings.TrimSpace(k); k != "" {
@@ -158,4 +164,12 @@ func (c Config) Validate() error {
 		return errors.New("sms_file and state_file are required")
 	}
 	return nil
+}
+
+func hostname() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(h)
 }

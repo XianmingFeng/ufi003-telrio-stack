@@ -104,7 +104,9 @@
 
 ## 配置文件与环境变量
 
-可选读取 `/etc/ufi-bridge/config.json`（可用环境变量 `UFI_BRIDGE_CONFIG` 指定其他路径），支持字段 `hub_addr`、`hub_env`、`socket`、`target`、`client_id`、`client_name`、`reconnect_secs`。优先级为环境变量 > 配置文件 > 默认值；文件缺失或解析失败时使用默认值。`ufi-web` 的“设置”页只修改 `client_name` 与 `reconnect_secs`，保存后由 systemd 重启桥接器。
+可选读取 `/etc/ufi-bridge/config.json`（可用环境变量 `UFI_BRIDGE_CONFIG` 指定其他路径，示例见 [`deploy/config.example.json`](deploy/config.example.json)），支持字段 `hub_addr`、`hub_env`、`socket`、`target`、`client_id`、`client_name`、`reconnect_secs`。优先级为环境变量 > 配置文件 > 默认值；文件缺失或解析失败时使用默认值。`ufi-web` 的“设置”页只修改 `client_name` 与 `reconnect_secs`，保存后由 systemd 重启桥接器。
+
+单 Hub 多节点部署时（Hub 装在另一根棒子或常开的 Tailnet 主机上），把 `hub_addr` 指向 Hub 的 Tailscale 地址（如 `100.x.y.z:9472`），`hub_env` 指向含同一 `TELRIO_CLIENT_TOKEN` 的文件；主机名与节点 ID 保持一致（如 `ufi004`），`client_id` 会派生为 `ufi004-local-led-v1`。`deploy/ufi-bridge.service` 的 `IPAddressAllow` 已放行 `localhost` 与 `100.64.0.0/10`（Tailscale），并需要 Hub 端打上 `patches/telrio-hub-multi-cli.patch` 以允许多个 Cli 客户端同时在线。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -137,7 +139,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 
 ## 部署
 
-把 `ufi-bridge`、`BRIDGE.SHA`、`deploy/ufi-bridge.service`、`deploy/install` 放到设备 `/root/ufi-bridge-stage`：
+把 `ufi-bridge`、`BRIDGE.SHA`、`deploy/ufi-bridge.service`、`deploy/install`（远程 Hub 另加 `deploy/config.example.json`）放到设备 `/root/ufi-bridge-stage`：
 
 ```sh
 TARGET_HOST=<主机名> sh /root/ufi-bridge-stage/install

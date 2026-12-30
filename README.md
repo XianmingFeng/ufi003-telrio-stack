@@ -13,7 +13,7 @@
 | [`ufi-led/`](ufi-led/) | Rust | 双色状态灯服务：蓝灯显示 Wi-Fi/Tailscale，红绿灯显示 SIM、驻网、IMS、来电、通话与短信；订阅 `ufi-bridge` 的脱敏事件，不直接连 Hub，不读写短信正文 |
 | [`tailscale-watchdog/`](tailscale-watchdog/) | shell + systemd | 每分钟检查 `tailscale status`，连续 3 次异常且距上次重启超过 10 分钟时重启 `tailscaled`；Wi-Fi 断开或需要人工登录的状态不触发重启 |
 | [`ufi-bark/`](ufi-bark/) | Go | 独立短信 Bark 推送：订阅 `ufi-bridge` 的短信事件并即时推送，保留 `sms.jsonl` 定时扫描补漏；带持久化去重、待发队列与退避重试 |
-| [`patches/`](patches/) | diff | Telrio Node v0.1.3 `probe_radio()` 补丁：冷启动基带上报 `CFUN=4` / QMI DMS mode 1 时自动打开无线电并保留 VoLTE 偏好 |
+| [`patches/`](patches/) | diff + sh | Telrio 补丁集与构建脚本：`telrio-node-probe-radio.patch`（v0.1.3/v0.1.4 冷启动 `CFUN=4` 自动开无线电并保留 VoLTE 偏好）、`telrio-hub-multi-cli.patch`（单 Hub 多节点时允许多个 Cli 桥接器同时在线）；`build-telrio.sh` 自动下载新版本源码、打全部补丁并交叉编译 |
 
 各组件目录下的 README 说明了构建、配置与部署方式。
 
@@ -49,7 +49,7 @@ sh build.sh          # 生成 ../ufi-web 和 ../WEB.SHA
 
 ### ufi-bridge
 
-- 唯一以 `ClientPlatform::Cli` 连接 Telrio Hub 的本机进程，默认 `client_id` 为 `<target>-local-led-v1`（`<target>` 默认取主机名，可用 `UFI_NODE_ID` 覆盖），沿用原 `ufi-led` 的 CLI 槽位身份。
+- 唯一以 `ClientPlatform::Cli` 连接 Telrio Hub 的本机进程，默认 `client_id` 为 `<target>-local-led-v1`（`<target>` 默认取主机名，可用 `UFI_NODE_ID` 覆盖），沿用原 `ufi-led` 的 CLI 槽位身份。单 Hub 多节点时，各节点棒子的桥接器通过 `hub_addr` 连到同一个 Hub，需 Hub 端应用 `patches/telrio-hub-multi-cli.patch`。
 - 在 `/run/ufi-bridge/hub.sock`（0700 目录、0600 套接字）提供 NDJSON 协议：`subscribe` 订阅主题（`state`、`sms`、`sms_notice`、`calls`、`call_notice`）、`status` 查询当前快照、`command` 发送 `cell`（`on`/`off`/`volte`/`vowifi`）线路命令与 `esim`（`preview`/`install`/`switch`/`rename`/`delete`）eSIM 命令，并回传 `CmdAck` 的 `message` 与 `preview`。
 - 维护 `auth_ok` / `device_updated` / `hub_updated` 状态快照，新订阅者先收到快照再收实时事件；Hub 断开时广播 `status.connected=false`，被手动接管 CLI 槽位时标记 `replaced=true` 并停止重连。
 - 事件只做实时的主题分发，不保存历史；短信持久记录仍以 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 为准。
@@ -84,7 +84,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 
 ### ufi-bark
 
-- 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。
+- 独立于 `ufi-led` / `ufi-web` 的小型 Go 服务，不占用 Telrio Hub 登录位，也不需要 Tailscale 在线；通过 Bark 服务器把短信推到 iPhone / Apple Watch。单 Hub 多节点时用 `device_id`（默认主机名）只处理本机设备的桥接短信事件。
 - 订阅 `ufi-bridge` 的 `sms` 主题即时接收 `sms_appended`，只处理 `direction == "in"`；同时按 `poll_ms` 扫描 Telrio Node 的 `/srv/node-data/telrio/node/sms.jsonl` 作为桥接器断开、重启或事件遗漏时的补漏，两条路径共用持久化 `seen` 去重（按 `remote_id`），首次启动跳过已有历史。
 - 推送失败进入持久化待发队列（`/var/lib/ufi-bark/state.json`），按 2/4/8/16/32/60 秒退避重试；节点重写日志时自动重读并避免重复。
 - 配置 `/etc/ufi-bark/config.json`：`server`、`device_key` 或 `device_keys`、`group`、`level`、`sound`、`title`、`bridge_socket` 等，模板见 [`ufi-bark/deploy/config.example.json`](ufi-bark/deploy/config.example.json)。

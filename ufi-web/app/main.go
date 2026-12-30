@@ -291,6 +291,7 @@ type barkConfig struct {
 	SMSFile       string   `json:"sms_file"`
 	StateFile     string   `json:"state_file"`
 	BridgeSocket  string   `json:"bridge_socket"`
+	DeviceID      string   `json:"device_id"`
 	PollMS        int      `json:"poll_ms"`
 	TimeoutSec    int      `json:"timeout_sec"`
 	RetryMaxSec   int      `json:"retry_max_sec"`

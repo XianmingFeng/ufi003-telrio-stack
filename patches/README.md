@@ -46,3 +46,25 @@ systemctl restart telrio-node
 ```
 
 The deployed binary in the original project was built at an earlier filesystem path; rebuilding from a different directory changes embedded source paths and therefore the binary SHA-256. The source-level behavior is identical.
+
+## `telrio-hub-multi-cli.patch`（单 Hub 多节点）
+
+Target: Telrio v0.1.4, `crates/telrio-hub/src/hub.rs`, function `client_connected()`.
+
+Upstream Hub keeps one owner per `ClientSlot` (`Mobile` / `Desktop` / `Cli`); a second automatic client with a different `client_id` in the same slot is turned away with `SessionReplaced`. That allows only one `ufi-bridge` (which connects as `ClientPlatform::Cli`) per Hub. The patch makes `ClientSlot::Cli` shared: the persisted slot-owner check and the cross-client conflict replacement are skipped for `Cli` only, while reconnecting with the same `client_id` still replaces the earlier session. `Mobile` and `Desktop` behaviour is unchanged. With this patch several nodes' bridges can stay connected to one Hub at the same time, each using its own `<node>-local-led-v1` client id.
+
+Verified on 2026-12-30 against v0.1.4: 24 hub lib tests pass; two `ufi-bridge` processes (local and over Tailscale) stayed connected concurrently (`connected=true`, `replaced=false`). Patched ARM64 musl hub: 5,104,584 bytes, SHA-256 `4a005e926860bb4377f48992ea2ea1f866b27fec559e0da81dfdd116d3aa73eb` (official v0.1.4 hub: 5,092,992 bytes, `a075daf497ef78168572a285e10d0ec3e11732308aca71de07210125a28a1aec`).
+
+## 自动打补丁与构建：`build-telrio.sh`
+
+`sh patches/build-telrio.sh <tag> [hub|node|both] [outdir]` downloads the upstream source tarball for `<tag>` (or uses `TELRIO_SOURCE=/path/file.tar.gz`), applies every `patches/telrio-*.patch` in turn, cross-compiles `telrio-hub` and/or `telrio-node` for `aarch64-unknown-linux-musl`, and writes the binaries plus `SHA256SUMS` into `outdir` (default `./telrio-build-<tag>`). The extracted source tree is kept under `$TMPDIR` for inspection.
+
+```sh
+export CARGO_HOME=.../work/ufi-led/cargo
+export PATH=.../work/ufi-led/rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
+sh patches/build-telrio.sh v0.1.5 both
+```
+
+Each patch is tried cleanly first, then with fuzz 3; if a patch no longer applies the script stops with `PATCH FAILED` and names the patch and kept source tree, so update the patch against the new upstream source and re-run. Running the script for v0.1.4 reproduces the deployed binaries byte for byte (hub `4a005e92…`, node `6ffd7804…`).
+
+Do not use the Telrio app's in-app Hub/Node upgrade on these sticks: it installs official packages and would drop both patches. After a new upstream release, rebuild with the script and replace the binaries manually.

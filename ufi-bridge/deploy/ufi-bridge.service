@@ -1,5 +1,5 @@
 [Unit]
-Description=UFI003 Telrio Hub local event and command bridge
+Description=UFI003 Telrio Hub event and command bridge
 After=local-fs.target telrio-hub.service
 StartLimitIntervalSec=0
 
@@ -21,7 +21,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 RestrictAddressFamilies=AF_INET AF_UNIX
 IPAddressDeny=any
-IPAddressAllow=localhost
+IPAddressAllow=localhost 100.64.0.0/10
 RestrictSUIDSGID=yes
 LockPersonality=yes
 LimitCORE=0
